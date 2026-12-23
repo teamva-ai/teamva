@@ -5,6 +5,9 @@
   let nestedOpen = $state(false);
   let closeCount = $state(0);
   let nestedCloseCount = $state(0);
+  let removeNestedOpener = $state(false);
+  let initialFocus = $state<string | undefined>(undefined);
+  let modalClass = $state("");
 
   function close() {
     closeCount += 1;
@@ -18,11 +21,13 @@
 </script>
 
 <button type="button" data-testid="modal-opener" onclick={() => (open = true)}>Open repository selector</button>
+<button type="button" data-testid="disabled-initial-focus" onclick={() => { initialFocus = "[aria-label='Disabled input']"; modalClass = "custom-modal-test"; open = true; }}>Open with disabled initialFocus</button>
+<button type="button" data-testid="drop-nested-opener" onclick={() => (removeNestedOpener = true)}>Drop nested opener</button>
 <output data-testid="modal-close-count">{closeCount}</output>
 <output data-testid="nested-modal-close-count">{nestedCloseCount}</output>
 
 {#if open}
-  <Modal title="Choose repository" description="Select one repository" onClose={close} layer={90}>
+  <Modal title="Choose repository" description="Select one repository" onClose={close} layer={90} {initialFocus} class={modalClass}>
     <label>
       Repository
       <select aria-label="Repository">
@@ -31,7 +36,9 @@
       </select>
     </label>
     <button type="button" onclick={close}>Done</button>
-    <button type="button" data-testid="nested-modal-opener" onclick={() => (nestedOpen = true)}>Open nested dialog</button>
+    {#if !removeNestedOpener}
+      <button type="button" data-testid="nested-modal-opener" onclick={() => (nestedOpen = true)}>Open nested dialog</button>
+    {/if}
 
     {#if nestedOpen}
       <Modal title="Nested confirmation" onClose={closeNested}>

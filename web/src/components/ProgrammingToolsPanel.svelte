@@ -1,10 +1,13 @@
 <script lang="ts">
   import { Button } from "../ui";
   import { createQuery } from "@tanstack/svelte-query";
+  import { onDestroy } from "svelte";
   import {
     AlertTriangle,
+    Check,
     CheckCircle2,
     Clock3,
+    Copy,
     LoaderCircle,
     MinusCircle,
     RefreshCw,
@@ -18,12 +21,14 @@
   import { queryClient } from "../lib/query";
   import { formatTime } from "../lib/helpers";
   import { providerDefinitions } from "../lib/providers";
+  import { toastError, toastSuccess } from "../lib/toast.svelte";
   import type {
     AgentService,
     Computer,
     Page,
     ProgrammingToolDiagnostic,
-    ProgrammingToolDiagnosticStep
+    ProgrammingToolDiagnosticStep,
+    ProgrammingToolExecutable
   } from "../lib/types";
   import ErrorNotice from "./ErrorNotice.svelte";
   import Modal from "../ui/Modal.svelte";
@@ -63,14 +68,84 @@
     refetchInterval: 10_000
   }));
 
+  const executables = createQuery<Page<ProgrammingToolExecutable>>(() => ({
+    queryKey: ["programming-tool-executables"],
+    queryFn: () => api<Page<ProgrammingToolExecutable>>("/system/programming-tools"),
+    staleTime: 30_000
+  }));
+
   let diagnostics = $state<Record<string, ProgrammingToolDiagnostic | undefined>>({});
   let running = $state<Record<string, boolean | undefined>>({});
   let failures = $state<Record<string, unknown | undefined>>({});
   let activeProvider = $state<string | null>(null);
+  let copiedKey = $state("");
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
   const activeTool = $derived(tools.find((tool) => tool.provider === activeProvider) ?? null);
+  const anyRunning = $derived(tools.some((tool) => Boolean(running[tool.provider])));
+
+  onDestroy(() => {
+    clearTimeout(copyTimer);
+  });
 
   function serviceFor(provider: string): AgentService | undefined {
     return services.data?.items.find((item) => item.provider === provider);
+  }
+
+  function executableFor(provider: string): ProgrammingToolExecutable | undefined {
+    return executables.data?.items.find((item) => item.provider === provider);
+  }
+
+  function sourceBadgeLabel(source: string): string {
+    switch (source) {
+      case "custom":
+        return t("programmingTools.executableSourceCustom");
+      case "environment":
+        return t("programmingTools.executableSourceEnvironment");
+      case "bundled":
+        return t("programmingTools.executableSourceBundled");
+      case "path":
+        return t("programmingTools.executableSourcePath");
+      default:
+        return source;
+    }
+  }
+
+  async function copyCommand(text: string, key: string) {
+    clearTimeout(copyTimer);
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedKey = key;
+      toastSuccess(t("common.copied"));
+      copyTimer = setTimeout(() => {
+        if (copiedKey === key) copiedKey = "";
+      }, 2000);
+    } catch {
+      toastError(t("settings.networkAccessCopyHint"));
+    }
+  }
+
+  function recheckAll() {
+    for (const tool of tools) {
+      if (!running[tool.provider]) void run(tool);
+    }
+  }
+
+  function formatDiagnosticReport(tool: ToolDefinition, diag: ProgrammingToolDiagnostic): string {
+    const lines = [
+      `Tool: ${tool.name} (${tool.provider})`,
+      `Status: ${diagnosticSummary(diag)}`,
+      `Version: ${diag.provider_version || "none"}`,
+      `Models: ${diag.models?.length ?? 0}`,
+      `Finished: ${diag.finished_at || ""}`,
+      "",
+      "Steps:"
+    ];
+    for (const [index, step] of diag.steps.entries()) {
+      const dur = step.duration_ms !== undefined ? ` (${step.duration_ms}ms)` : "";
+      lines.push(`${index + 1}. [${step.status}] ${step.label}${dur}: ${step.message}`);
+      if (step.detail) lines.push(`   ${step.detail}`);
+    }
+    return lines.join("\n");
   }
 
   function connectionState(
@@ -90,16 +165,60 @@
     return t(`programmingTools.state.${state}Desc`);
   }
 
+  function localizedOrUndefined(key: string): string | undefined {
+    const val = t(key);
+    return val !== key ? val : undefined;
+  }
+
+  function toolDescription(tool: ToolDefinition): string {
+    if (tool.descriptionKey) {
+      const fromKey = localizedOrUndefined(tool.descriptionKey);
+      if (fromKey) return fromKey;
+    }
+    return (
+      localizedOrUndefined(`onboarding.providerDesc_${tool.provider}`) ??
+      localizedOrUndefined(`programmingTools.${tool.provider}Desc`) ??
+      tool.description
+    );
+  }
+
+  function isProseHint(hint?: string): boolean {
+    if (!hint) return false;
+    // Shell commands start with standard CLI tokens; English instructions can be localized.
+    return !/^(?:npm|pnpm|yarn|bun|brew|pip|pipx|uv|cargo|curl|wget|npx|codex|opencode|pi|agy|claude)\b/.test(
+      hint.trim()
+    );
+  }
+
+  function toolInstallHint(tool: ToolDefinition): string | undefined {
+    if (isProseHint(tool.installHint)) {
+      return localizedOrUndefined(`onboarding.providerInstall_${tool.provider}`) ?? tool.installHint;
+    }
+    return tool.installHint;
+  }
+
+  function toolLoginHint(tool: ToolDefinition): string | undefined {
+    if (isProseHint(tool.loginHint)) {
+      return localizedOrUndefined(`onboarding.providerLogin_${tool.provider}`) ?? tool.loginHint;
+    }
+    return tool.loginHint;
+  }
+
   async function run(tool: ToolDefinition) {
+    if (running[tool.provider]) return;
+    const targetComputerId = computer.id;
     running[tool.provider] = true;
     failures[tool.provider] = undefined;
     try {
-      diagnostics[tool.provider] = await api<ProgrammingToolDiagnostic>(
-        `/computers/${computer.id}/programming-tools/${tool.provider}/diagnose`,
+      const result = await api<ProgrammingToolDiagnostic>(
+        `/computers/${targetComputerId}/programming-tools/${tool.provider}/diagnose`,
         { method: "POST" }
       );
+      if (computer.id !== targetComputerId) return;
+      diagnostics[tool.provider] = result;
       await queryClient.invalidateQueries({ queryKey: ["agent-services"] });
     } catch (error) {
+      if (computer.id !== targetComputerId) return;
       failures[tool.provider] = error;
     } finally {
       running[tool.provider] = false;
@@ -164,6 +283,17 @@
 </script>
 
 <div class="programming-tools-panel min-w-0">
+  <div class="flex items-center justify-end border-b border-border bg-surface px-5 py-2.5 max-md:px-4">
+    <Button
+      type="button"
+      controlSize="sm"
+      disabled={anyRunning}
+      onclick={recheckAll}
+    >
+      <RefreshCw size={13} class={anyRunning ? "animate-spin" : ""} aria-hidden="true" />
+      {t("programmingTools.runAgain")}
+    </Button>
+  </div>
   <div
     class="programming-tools-heading programming-tools-grid min-h-10 items-center border-b border-border bg-surface-subtle px-5 text-2xs font-semibold uppercase tracking-[0.04em] text-muted"
   >
@@ -177,7 +307,10 @@
   <ul aria-label={t("programmingTools.supportedList")}>
     {#each tools as tool (tool.provider)}
       {@const service = serviceFor(tool.provider)}
+      {@const executable = executableFor(tool.provider)}
       {@const state = connectionState(service)}
+      {@const installText = toolInstallHint(tool)}
+      {@const loginText = toolLoginHint(tool)}
       <li
         class="programming-tools-row programming-tools-grid min-h-[92px] items-center border-b border-border px-5 py-3"
         data-programming-tool={tool.provider}
@@ -190,9 +323,19 @@
             <SquareTerminal size={20} aria-hidden="true" />
           </span>
           <span class="min-w-0">
-            <strong class="block truncate text-sm font-semibold">{tool.name}</strong>
+            <span class="flex flex-wrap items-center gap-1.5">
+              <strong class="truncate text-sm font-semibold">{tool.name}</strong>
+              {#if executable?.source}
+                <span
+                  class="rounded-full border border-border bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                  title={executable.resolved || sourceBadgeLabel(executable.source)}
+                >
+                  {sourceBadgeLabel(executable.source)}
+                </span>
+              {/if}
+            </span>
             <small class="mt-1 block truncate text-xs text-muted"
-              >{tool.descriptionKey ? t(tool.descriptionKey) : tool.description}</small
+              >{toolDescription(tool)}</small
             >
             <code class="programming-tools-command mt-1 hidden break-all text-2xs text-muted">{tool.command}</code>
           </span>
@@ -229,19 +372,43 @@
             <small class="mt-1 block truncate text-2xs text-muted" title={stateDescription(state)}
               >{stateDescription(state)}</small
             >
-            {#if tool.installHint || tool.loginHint}
+            {#if installText || loginText}
               <span class="mt-1.5 grid gap-0.5">
-                {#if (state === "unavailable" || state === "unknown") && tool.installHint}
-                  <small class="block break-all text-2xs text-secondary"
-                    >{t("programmingTools.installLabel")}
-                    <code class="rounded-sm bg-canvas px-1 py-0.5">{tool.installHint}</code></small
-                  >
+                {#if (state === "unavailable" || state === "unknown") && installText}
+                  <small class="flex flex-wrap items-center gap-1 break-all text-2xs text-secondary">
+                    <span>{t("programmingTools.installLabel")}</span>
+                    <code class="select-text rounded-sm bg-canvas px-1 py-0.5">{installText}</code>
+                    {#if !isProseHint(tool.installHint)}
+                      {@const key = `install:${tool.provider}`}
+                      <button
+                        type="button"
+                        class="inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface text-muted transition-colors hover:bg-surface-hover hover:text-text"
+                        aria-label={t("settings.relayCopy")}
+                        title={copiedKey === key ? t("common.copied") : t("settings.relayCopy")}
+                        onclick={() => void copyCommand(installText, key)}
+                      >
+                        {#if copiedKey === key}<Check size={11} class="text-success" />{:else}<Copy size={11} />{/if}
+                      </button>
+                    {/if}
+                  </small>
                 {/if}
-                {#if (state === "needs_auth" || state === "unknown") && tool.loginHint}
-                  <small class="block break-all text-2xs text-secondary"
-                    >{t("programmingTools.loginLabel")}
-                    <code class="rounded-sm bg-canvas px-1 py-0.5">{tool.loginHint}</code></small
-                  >
+                {#if (state === "needs_auth" || state === "unknown") && loginText}
+                  <small class="flex flex-wrap items-center gap-1 break-all text-2xs text-secondary">
+                    <span>{t("programmingTools.loginLabel")}</span>
+                    <code class="select-text rounded-sm bg-canvas px-1 py-0.5">{loginText}</code>
+                    {#if !isProseHint(tool.loginHint)}
+                      {@const key = `login:${tool.provider}`}
+                      <button
+                        type="button"
+                        class="inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface text-muted transition-colors hover:bg-surface-hover hover:text-text"
+                        aria-label={t("settings.relayCopy")}
+                        title={copiedKey === key ? t("common.copied") : t("settings.relayCopy")}
+                        onclick={() => void copyCommand(loginText, key)}
+                      >
+                        {#if copiedKey === key}<Check size={11} class="text-success" />{:else}<Copy size={11} />{/if}
+                      </button>
+                    {/if}
+                  </small>
                 {/if}
                 <small class="block text-2xs text-muted"
                   >{t("programmingTools.setupHint")}{#if tool.docsUrl}
@@ -318,18 +485,43 @@
               {#if diagnostic.models?.length}
                 · {t("programmingTools.modelCount", { count: diagnostic.models.length })}{/if}
             </small>
-            {#if !diagnostic.available && activeTool.installHint}
-              <small class="mt-1.5 block break-all text-2xs text-secondary"
-                >{t("programmingTools.installLabel")}
-                <code class="rounded-sm bg-canvas px-1 py-0.5">{activeTool.installHint}</code
-                ></small
-              >
+            {#if !diagnostic.available && toolInstallHint(activeTool)}
+              {@const installCmd = toolInstallHint(activeTool)!}
+              <small class="mt-1.5 flex flex-wrap items-center gap-1 break-all text-2xs text-secondary">
+                <span>{t("programmingTools.installLabel")}</span>
+                <code class="select-text rounded-sm bg-canvas px-1 py-0.5">{installCmd}</code>
+                {#if !isProseHint(activeTool.installHint)}
+                  {@const key = `modal-install:${activeTool.provider}`}
+                  <button
+                    type="button"
+                    class="inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface text-muted transition-colors hover:bg-surface-hover hover:text-text"
+                    aria-label={t("settings.relayCopy")}
+                    title={copiedKey === key ? t("common.copied") : t("settings.relayCopy")}
+                    onclick={() => void copyCommand(installCmd, key)}
+                  >
+                    {#if copiedKey === key}<Check size={11} class="text-success" />{:else}<Copy size={11} />{/if}
+                  </button>
+                {/if}
+              </small>
             {/if}
-            {#if diagnostic.available && !diagnostic.authenticated && activeTool.loginHint}
-              <small class="mt-1.5 block break-all text-2xs text-secondary"
-                >{t("programmingTools.loginLabel")}
-                <code class="rounded-sm bg-canvas px-1 py-0.5">{activeTool.loginHint}</code></small
-              >
+            {#if diagnostic.available && !diagnostic.authenticated && toolLoginHint(activeTool)}
+              {@const loginCmd = toolLoginHint(activeTool)!}
+              <small class="mt-1.5 flex flex-wrap items-center gap-1 break-all text-2xs text-secondary">
+                <span>{t("programmingTools.loginLabel")}</span>
+                <code class="select-text rounded-sm bg-canvas px-1 py-0.5">{loginCmd}</code>
+                {#if !isProseHint(activeTool.loginHint)}
+                  {@const key = `modal-login:${activeTool.provider}`}
+                  <button
+                    type="button"
+                    class="inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface text-muted transition-colors hover:bg-surface-hover hover:text-text"
+                    aria-label={t("settings.relayCopy")}
+                    title={copiedKey === key ? t("common.copied") : t("settings.relayCopy")}
+                    onclick={() => void copyCommand(loginCmd, key)}
+                  >
+                    {#if copiedKey === key}<Check size={11} class="text-success" />{:else}<Copy size={11} />{/if}
+                  </button>
+                {/if}
+              </small>
             {/if}
             {#if (!diagnostic.available || !diagnostic.authenticated) && activeTool.docsUrl}
               <small class="mt-1 block text-2xs text-muted"
@@ -350,19 +542,32 @@
         class="overflow-hidden rounded-md border border-border bg-surface-subtle"
         aria-live="polite"
       >
-        <header class="flex min-h-10 items-center justify-between border-b border-border px-3.5">
+        <header class="flex min-h-10 items-center justify-between gap-2 border-b border-border px-3.5">
           <span class="text-xs font-semibold">{t("programmingTools.diagnosticLog")}</span>
-          {#if running[activeTool.provider]}
-            <span class="inline-flex items-center gap-1.5 text-2xs text-muted"
-              ><LoaderCircle size={12} class="animate-spin" />{t(
-                "programmingTools.diagnosing"
-              )}</span
-            >
-          {:else if diagnostics[activeTool.provider]}
-            <span class="inline-flex items-center gap-1.5 text-2xs text-muted"
-              ><Clock3 size={12} />{formatTime(diagnostics[activeTool.provider]!.finished_at)}</span
-            >
-          {/if}
+          <div class="flex items-center gap-2">
+            {#if running[activeTool.provider]}
+              <span class="inline-flex items-center gap-1.5 text-2xs text-muted"
+                ><LoaderCircle size={12} class="animate-spin" />{t(
+                  "programmingTools.diagnosing"
+                )}</span
+              >
+            {:else if diagnostics[activeTool.provider]}
+              {@const diag = diagnostics[activeTool.provider]!}
+              {@const reportKey = `report:${activeTool.provider}`}
+              <span class="inline-flex items-center gap-1.5 text-2xs text-muted"
+                ><Clock3 size={12} />{formatTime(diag.finished_at)}</span
+              >
+              <Button
+                type="button"
+                controlSize="sm"
+                variant="ghost"
+                onclick={() => void copyCommand(formatDiagnosticReport(activeTool!, diag), reportKey)}
+              >
+                {#if copiedKey === reportKey}<Check size={12} class="text-success" />{:else}<Copy size={12} />{/if}
+                {copiedKey === reportKey ? t("common.copied") : t("settings.relayCopy")}
+              </Button>
+            {/if}
+          </div>
         </header>
         <ol class="divide-y divide-border font-mono">
           {#each diagnostics[activeTool.provider]?.steps ?? activePendingSteps as step, index (step.id)}
@@ -402,6 +607,9 @@
           provider={activeTool.provider}
           name={activeTool.name}
           compact
+          onSaved={() => {
+            if (activeTool) void run(activeTool);
+          }}
         />
       </section>
 

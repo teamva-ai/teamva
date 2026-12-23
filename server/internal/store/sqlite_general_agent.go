@@ -81,7 +81,8 @@ func (s *SQLite) ConfigureGeneralAgent(ctx context.Context, userID, serviceID, m
 
 func requireAssistantProvider(providerID string) error {
 	definition, ok := catalog.Lookup(providerID)
-	if !ok || !definition.Metadata.Supports("read_only") || !definition.Metadata.Supports("file_bridge") {
+	if !ok || !definition.Metadata.Supports("read_only") ||
+		(!definition.Metadata.Supports("file_bridge") && !definition.Metadata.Supports("mcp_tools")) {
 		return domain.Invalid("Provider 缺少只读工具能力")
 	}
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 
 	"github.com/wailsapp/wails/v2/pkg/menu"
@@ -39,12 +38,9 @@ func newApplicationMenu(app *desktopApp) *menu.Menu {
 	applicationMenu.Append(menu.WindowMenu())
 
 	helpMenu := applicationMenu.AddSubmenu("帮助")
-	// The update manifest publishes a macOS ZIP only.
-	if goruntime.GOOS == "darwin" {
-		helpMenu.AddText("检查更新…", nil, func(*menu.CallbackData) {
-			app.checkForUpdates()
-		})
-	}
+	helpMenu.AddText("检查更新…", nil, func(*menu.CallbackData) {
+		app.checkForUpdates()
+	})
 	helpMenu.AddText("Teamva 网站", nil, func(*menu.CallbackData) {
 		app.withWailsContext(func(ctx context.Context) {
 			runtime.BrowserOpenURL(ctx, "https://teamva.dev")

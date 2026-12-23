@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/teamva-ai/teamva/node/provider"
+	nodeprotocol "github.com/teamva-ai/teamva/protocol/node"
 )
 
 const fakeSecret = "am-private-credential-canary-never-output"
@@ -270,6 +270,15 @@ func TestFakeClaudeProcess(t *testing.T) {
 			emit(map[string]any{"type": "system", "subtype": "compact_boundary", "compact_metadata": map[string]any{"trigger": "auto", "pre_tokens": 1234}})
 		}
 	}
+	if model == "fixture-async-approval-cancel" {
+		emit(map[string]any{"type": "control_request", "request_id": "approval-1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "mcp__teamva__write_file", "input": map[string]any{"path": "a.txt", "content": "x"}}})
+		emit(map[string]any{"type": "stream_event", "session_id": id, "event": map[string]any{"type": "message_start", "message": map[string]any{"id": "msg-async"}}})
+		emit(map[string]any{"type": "stream_event", "session_id": id, "event": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}}})
+		emit(map[string]any{"type": "stream_event", "session_id": id, "event": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": "non-blocking output"}}})
+		emit(map[string]any{"type": "control_cancel_request", "request_id": "approval-1"})
+		emit(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "non-blocking output", "session_id": id})
+		os.Exit(0)
+	}
 	if model == "fixture-interrupt" {
 		request := read()
 		r, _ := request["request"].(map[string]any)
@@ -338,7 +347,7 @@ func capture() (*[]provider.Event, provider.Sink) {
 	}
 }
 
-var publicClaudeEventTypes = map[string]bool{"run.started": true, "run.finished": true, "output.delta": true, "output.snapshot": true, "reasoning.snapshot": true, "provider.tool": true, "provider.event": true, "files.changed": true, "workspace.diff": true, "usage.updated": true, "context.compaction": true}
+var publicClaudeEventTypes = map[string]bool{"run.started": true, "run.finished": true, "output.delta": true, "output.snapshot": true, "reasoning.snapshot": true, "provider.tool": true, "provider.event": true, "files.changed": true, "workspace.diff": true, "usage.updated": true, "context.compaction": true, "approval.requested": true}
 
 func TestNativeProtocolLifecycleAndResume(t *testing.T) {
 	c, cwd := fakeClient(t, provider.InstanceConfig{})
@@ -564,12 +573,16 @@ func TestNativeInterruptAndCompactionCancel(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			ready := make(chan struct{})
-			done := make(chan error, 1)
+			type startResult struct {
+				session provider.NativeSession
+				err     error
+			}
+			done := make(chan startResult, 1)
 			var once sync.Once
 			var mu sync.Mutex
 			events := []provider.Event{}
 			go func() {
-				_, err := c.Start(ctx, provider.RunRequest{RunID: "run", CWD: cwd}, func(_ context.Context, event provider.Event) error {
+				sess, err := c.Start(ctx, provider.RunRequest{RunID: "run", CWD: cwd}, func(_ context.Context, event provider.Event) error {
 					mu.Lock()
 					events = append(events, event)
 					mu.Unlock()
@@ -578,7 +591,7 @@ func TestNativeInterruptAndCompactionCancel(t *testing.T) {
 					}
 					return nil
 				})
-				done <- err
+				done <- startResult{session: sess, err: err}
 			}()
 			if model == "fixture-interrupt" {
 				deadline := time.After(4 * time.Second)
@@ -608,9 +621,12 @@ func TestNativeInterruptAndCompactionCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			select {
-			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("cancel err: %v", err)
+			case res := <-done:
+				if res.err != nil {
+					t.Fatalf("expected nil error on Interrupt with active ctx so runtime persists Round-1 NativeSessionID, got: %v", res.err)
+				}
+				if res.session.ID == "" {
+					t.Fatal("expected non-empty Round-1 NativeSessionID on Interrupt")
 				}
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
@@ -679,5 +695,49 @@ func TestNativeSDKMCPCallsRealFileBridge(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("no real bridge request")
+	}
+}
+
+func TestClaudeAutoAllowsListDirectoryAndBridgeReadToolsAndRunsControlAsync(t *testing.T) {
+	for _, allowed := range []string{
+		"mcp__teamva__read_file",
+		"mcp__teamva__list_directory",
+		"mcp__teamva__issue_get",
+		"mcp__teamva__work_records_query",
+		"mcp__teamva__inspiration_list",
+		"mcp__teamva-issue__issue_comment_create",
+	} {
+		if !claudeAutoAllowsTool(nodeprotocol.ApprovalModeSupervised, allowed) {
+			t.Fatalf("expected %s auto-allowed in supervised mode", allowed)
+		}
+	}
+	if claudeAutoAllowsTool(nodeprotocol.ApprovalModeSupervised, "mcp__teamva__write_file") {
+		t.Fatal("write_file must require approval in supervised mode")
+	}
+	if !claudeAutoAllowsTool(nodeprotocol.ApprovalModeAutoEdits, "mcp__teamva__write_file") {
+		t.Fatal("write_file must be auto-allowed in auto_edits mode")
+	}
+
+	c, cwd := fakeClient(t, provider.InstanceConfig{Model: "fixture-async-approval-cancel"})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	events, sink := capture()
+	sess, err := c.Start(ctx, provider.RunRequest{
+		RunID:        "async-ctrl",
+		CWD:          cwd,
+		Prompt:       "test async control",
+		ApprovalMode: nodeprotocol.ApprovalModeSupervised,
+	}, sink)
+	if err != nil || sess.ID == "" {
+		t.Fatalf("async control run deadlocked or failed: sess=%+v err=%v", sess, err)
+	}
+	var sawDelta bool
+	for _, ev := range *events {
+		if ev.Type == "output.delta" && ev.Payload["text"] == "non-blocking output" {
+			sawDelta = true
+		}
+	}
+	if !sawDelta {
+		t.Fatalf("expected main loop to process stream delta while approval was pending: %+v", *events)
 	}
 }

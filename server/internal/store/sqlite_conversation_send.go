@@ -143,6 +143,28 @@ func (s *SQLite) SendConversationMessage(ctx context.Context, userID, nodeID, ke
 		QueuedPayload: map[string]any{"conversation_node_id": nodeID},
 	})
 	if err != nil {
+		if isSQLiteUnique(err) {
+			_ = tx.Rollback()
+			readTx, beginErr := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			if beginErr == nil {
+				defer func() { _ = readTx.Rollback() }()
+				if existing, found, lookupErr := getSQLiteConversationRunByIdempotency(ctx, readTx, userID, nodeID, key); lookupErr != nil {
+					return domain.ConversationMessage{}, false, lookupErr
+				} else if found {
+					var message domain.ConversationMessage
+					msgErr := scanConversationMessage(readTx.QueryRowContext(ctx, conversationMessageSelect+conversationMessageOwnership+`
+						AND m.node_id = ? AND m.run_id = ? AND m.author_kind = 'user'
+					`, userID, nodeID, existing.ID), &message)
+					if msgErr == nil && message.Body != body {
+						msgErr = domain.Conflict("idempotency_conflict", "幂等键已用于其他消息", nil)
+					}
+					if msgErr == nil {
+						msgErr = requireConversationRequestBindingTx(ctx, readTx, existing.ID, binding)
+					}
+					return message, true, msgErr
+				}
+			}
+		}
 		return domain.ConversationMessage{}, false, err
 	}
 	if err := saveConversationRequestBindingTx(ctx, tx, run.ID, binding); err != nil {

@@ -1,4 +1,4 @@
-import { t } from "./i18n.svelte";
+import { localeInfo, t } from "./i18n.svelte";
 import { providerDefinition } from "./providers";
 
 export function statusLabel(status: string): string {
@@ -30,8 +30,8 @@ export function formatTime(value?: string): string {
   if (!value) return "-";
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
-  // 用各语言下都自然的「月日 时:分」，避免 09/09 16:04:12 这种生硬格式。
-  return new Intl.DateTimeFormat(undefined, {
+  // Use a natural localized month/day hour:minute format that updates reactively with localeInfo.
+  return new Intl.DateTimeFormat(localeInfo.value, {
     month: "long",
     day: "numeric",
     hour: "2-digit",

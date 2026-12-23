@@ -49,7 +49,7 @@ func Capabilities(providerID string, manifest provider.CapabilityManifest) map[s
 		capabilities["description"] = definition.Metadata.Description
 		capabilities["diagnostic_steps"] = definition.Metadata.DiagnosticSteps
 		capabilities["provider_api_version"] = definition.Metadata.APIVersion
-		for _, feature := range []string{"steer", "images", "read_only", "no_tools", "skills", "computer_use", "file_bridge"} {
+		for _, feature := range []string{"steer", "images", "read_only", "no_tools", "skills", "computer_use", "file_bridge", "mcp_tools"} {
 			capabilities[feature] = definition.Metadata.Supports(feature)
 		}
 	}

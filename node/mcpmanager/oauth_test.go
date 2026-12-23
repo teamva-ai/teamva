@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -348,4 +350,65 @@ func waitView(t *testing.T, m *Manager, name string, predicate func(View) bool) 
 	}
 	list, _ := m.List(context.Background(), "")
 	t.Fatalf("state did not converge: %+v", list)
+}
+
+func TestConnectWithExpiredStoredTokenReturnsNeedsAuthAndCallbackErrorFlushesCleanly(t *testing.T) {
+	var base string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"issuer": base, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
+			"response_types_supported": []string{"code"}, "code_challenge_methods_supported": []string{"S256"},
+		})
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	base = ts.URL
+
+	m := newTestManager(t)
+	saveJSON(t, m, "user", "", "needs-auth", map[string]any{
+		"type": "remote", "url": base + "/mcp", "oauth": map[string]any{"client_id": "pub-client"},
+	})
+
+	// 1. Without stored token: 401 returns ErrAuth and status="needs_auth"
+	v, err := m.Connect(context.Background(), "user", "", "needs-auth")
+	if !errors.Is(err, ErrAuth) || v.Status != "needs_auth" || v.Error != "mcp_auth_required" {
+		t.Fatalf("expected needs_auth + ErrAuth without token, got view=%+v err=%v", v, err)
+	}
+
+	// 2. With stored token rejected by 401 (handler wrapped in storedAuthHandler): still returns ErrAuth and status="needs_auth"
+	m.mu.Lock()
+	m.entries[key("user", "", "needs-auth")].Token = &storedToken{
+		Token:    &oauth2.Token{AccessToken: "revoked-token", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)},
+		ClientID: "pub-client",
+		TokenURL: base + "/token",
+	}
+	m.mu.Unlock()
+	v2, err2 := m.Connect(context.Background(), "user", "", "needs-auth")
+	if !errors.Is(err2, ErrAuth) || v2.Status != "needs_auth" || v2.Error != "mcp_auth_required" {
+		t.Fatalf("expected needs_auth + ErrAuth with rejected stored token, got view=%+v err=%v", v2, err2)
+	}
+
+	// 3. OAuth callback with error=access_denied writes complete HTTP 400 body without synchronous Close() TCP reset
+	ar, err := m.StartAuth(context.Background(), "user", "", "needs-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(ar.AuthorizationURL)
+	callback := u.Query().Get("redirect_uri")
+	state := u.Query().Get("state")
+
+	resp, err := http.Get(callback + "?state=" + url.QueryEscape(state) + "&error=access_denied")
+	if err != nil {
+		t.Fatalf("callback error response suffered connection reset instead of HTTP 400: %v", err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr != nil || resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "Authorization was not completed") {
+		t.Fatalf("unexpected callback error response: status=%d body=%q err=%v", resp.StatusCode, string(body), readErr)
+	}
+	waitView(t, m, "needs-auth", func(v View) bool { return v.Status == "needs_auth" && v.Error == "mcp_auth_failed" })
 }

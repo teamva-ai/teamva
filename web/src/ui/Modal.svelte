@@ -1,6 +1,10 @@
 <script module lang="ts">
-  const modalStack: Array<{ token: symbol; layer: number }> = [];
+  const modalStack: Array<{ token: symbol; layer: number; focusTop: () => void }> = [];
   const inertOwners = new Map<HTMLElement, { count: number; originallyInert: boolean }>();
+
+  export function hasOpenModal(): boolean {
+    return modalStack.length > 0;
+  }
 
   function acquireInert(element: HTMLElement) {
     const owner = inertOwners.get(element);
@@ -16,9 +20,9 @@
     if (!owner.originallyInert) element.removeAttribute("inert");
   }
 
-  function registerModal(token: symbol, layer: number): number {
+  function registerModal(token: symbol, layer: number, focusTop: () => void): number {
     const effectiveLayer = Math.max(layer, (modalStack.at(-1)?.layer ?? layer - 1) + 1);
-    modalStack.push({ token, layer: effectiveLayer });
+    modalStack.push({ token, layer: effectiveLayer, focusTop });
     return effectiveLayer;
   }
 
@@ -41,7 +45,7 @@
   import type { HTMLAttributes } from "svelte/elements";
   import { onMount, tick } from "svelte";
 
-  let { title, description, onClose, children, footer, headerExtra, dismissible = true, closeDisabled = false, maxWidth = 640, layer = 50, centered = false, initialFocus, ...rest }: Omit<HTMLAttributes<HTMLDivElement>, "title" | "children"> & {
+  let { title, description, onClose, children, footer, headerExtra, dismissible = true, closeDisabled = false, maxWidth = 640, layer = 50, centered = false, initialFocus, class: className = "", ...rest }: Omit<HTMLAttributes<HTMLDivElement>, "title" | "children"> & {
     title: string;
     description?: string;
     onClose: () => void;
@@ -104,10 +108,17 @@
         inertSiblings.push(sibling);
       }
     }
-    effectiveLayer = registerModal(modalToken, layer);
+    effectiveLayer = registerModal(modalToken, layer, () => {
+      (focusableElements()[0] ?? dialog)?.focus({ preventScroll: true });
+    });
     const handleKey = (event: KeyboardEvent) => {
       if (!isTopModal(modalToken)) return;
       if (event.key === "Escape") {
+        // Let an open listbox inside the modal (e.g. ModelPicker) handle Escape first.
+        const hasOpenListbox = [...dialog.querySelectorAll<HTMLElement>('[role="listbox"]')].some(
+          (el) => !isElementHidden(el)
+        );
+        if (hasOpenListbox) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (dismissible && !closeDisabled) onClose();
@@ -143,7 +154,18 @@
     void tick().then(() => {
       if (!isTopModal(modalToken)) return;
       const focusables = focusableElements();
-      const preferred = (initialFocus ? dialog.querySelector<HTMLElement>(initialFocus) : undefined) ?? focusables.find((element) => element.hasAttribute("autofocus")) ??
+      const requested = initialFocus ? dialog.querySelector<HTMLElement>(initialFocus) : null;
+      const validRequested =
+        requested &&
+        !requested.matches(":disabled") &&
+        !requested.hasAttribute("disabled") &&
+        requested.getAttribute("aria-disabled") !== "true" &&
+        !isElementHidden(requested)
+          ? requested
+          : undefined;
+      const preferred =
+        validRequested ??
+        focusables.find((element) => element.hasAttribute("autofocus")) ??
         focusables.find((element) => element.matches('input:not([type="hidden"]), select, textarea')) ??
         focusables[0];
       (preferred ?? dialog)?.focus({ preventScroll: true });
@@ -155,7 +177,19 @@
       const wasTop = unregisterModal(modalToken);
       // Restoring keyboard ownership must not scroll the page (or the parent
       // modal) back to the opener after the user has moved the viewport.
-      if (wasTop && previouslyFocused?.isConnected) previouslyFocused.focus({ preventScroll: true });
+      if (wasTop) {
+        const canRestore =
+          previouslyFocused &&
+          previouslyFocused.isConnected &&
+          !previouslyFocused.matches(":disabled") &&
+          !previouslyFocused.hasAttribute("disabled") &&
+          !previouslyFocused.closest("[inert]");
+        if (canRestore) {
+          previouslyFocused.focus({ preventScroll: true });
+        } else if (modalStack.length > 0) {
+          modalStack.at(-1)?.focusTop();
+        }
+      }
       backdrop.remove();
     };
   });
@@ -174,7 +208,7 @@
 >
   <div
     {...rest}
-    class="am-modal flex max-h-full w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-[0_16px_50px_var(--color-shadow-strong)]"
+    class={["am-modal flex max-h-[calc(100dvh-32px)] max-sm:max-h-[calc(100dvh-24px)] w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-[0_16px_50px_var(--color-shadow-strong)]", className].filter(Boolean).join(" ")}
     style:max-width={`${maxWidth}px`}
     role="dialog"
     tabindex="-1"

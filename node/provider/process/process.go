@@ -169,6 +169,8 @@ func CombinedOutput(ctx context.Context, command *exec.Cmd, maxBytes int64) ([]b
 		closeCtx, cancel := context.WithTimeout(context.Background(), defaultCloseTimeout)
 		_ = tree.Wait(closeCtx)
 		cancel()
+		_ = reader.Close()
+		<-output
 		return nil, ctx.Err()
 	case <-tree.Done():
 	}

@@ -670,8 +670,15 @@ function parseGitHeaderToken(value: string, start: number): { value: string; nex
       while (offset + 2 < value.length && /^[0-7]{3}$/.test(value.slice(offset, offset + 3))) {
         bytes.push(Number.parseInt(value.slice(offset, offset + 3), 8));
         offset += 3;
-        if (value[offset] !== "\\") break;
-        offset += 1;
+        if (
+          value[offset] === "\\" &&
+          offset + 3 < value.length &&
+          /^[0-7]{3}$/.test(value.slice(offset + 1, offset + 4))
+        ) {
+          offset += 1;
+        } else {
+          break;
+        }
       }
       parts.push(new TextDecoder().decode(Uint8Array.from(bytes)));
       continue;
@@ -719,7 +726,59 @@ function normalizedPatchToken(token: string): string {
 }
 
 function normalizedPatchHeaderPath(value: string): string {
-  return normalizedPatchToken(parseGitHeaderToken(value, 0)?.value ?? "");
+  const trimmed = value.replace(/\r$/, "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith('"')) {
+    return normalizedPatchToken(parseGitHeaderToken(trimmed, 0)?.value ?? "");
+  }
+  const tabIndex = trimmed.indexOf("\t");
+  const raw = (tabIndex >= 0 ? trimmed.slice(0, tabIndex) : trimmed).trim();
+  return normalizedPatchToken(raw);
+}
+
+function parseGitDiffHeaderPaths(rawHeader: string): { oldPath: string; newPath: string } {
+  const header = rawHeader.replace(/\r$/, "").trim();
+  if (!header) return { oldPath: "", newPath: "" };
+  if (header.startsWith('"')) {
+    const first = parseGitHeaderToken(header, 0);
+    if (!first) return { oldPath: "", newPath: "" };
+    const rest = header.slice(first.next).trim();
+    const secondValue = rest.startsWith('"')
+      ? parseGitHeaderToken(rest, 0)?.value ?? ""
+      : rest;
+    const oldPath = normalizedPatchToken(first.value);
+    const newPath = normalizedPatchToken(secondValue || first.value);
+    return { oldPath, newPath };
+  }
+  const quotedSecond = header.indexOf(' "');
+  if (quotedSecond >= 0) {
+    const firstValue = header.slice(0, quotedSecond);
+    const second = parseGitHeaderToken(header, quotedSecond + 1);
+    const oldPath = normalizedPatchToken(firstValue);
+    const newPath = normalizedPatchToken(second?.value || firstValue);
+    return { oldPath, newPath };
+  }
+  if (header.startsWith("a/")) {
+    let fallbackIndex = -1;
+    for (let idx = header.indexOf(" b/"); idx >= 0; idx = header.indexOf(" b/", idx + 1)) {
+      if (fallbackIndex < 0) fallbackIndex = idx;
+      if (header.slice(2, idx) === header.slice(idx + 3)) {
+        const same = normalizedPatchToken(header.slice(0, idx));
+        return { oldPath: same, newPath: same };
+      }
+    }
+    if (fallbackIndex >= 0) {
+      const oldPath = normalizedPatchToken(header.slice(0, fallbackIndex));
+      const newPath = normalizedPatchToken(header.slice(fallbackIndex + 1));
+      return { oldPath, newPath: newPath || oldPath };
+    }
+  }
+  const first = parseGitHeaderToken(header, 0);
+  const second = first ? parseGitHeaderToken(header, first.next) : undefined;
+  return {
+    oldPath: normalizedPatchToken(first?.value || ""),
+    newPath: normalizedPatchToken(second?.value || first?.value || "")
+  };
 }
 
 /**
@@ -744,10 +803,12 @@ function scanPatchSections(
     const headerEnd = headerEndAt < 0 || headerEndAt > sectionEnd ? sectionEnd : headerEndAt;
     const hasGitHeader = patch.startsWith("diff --git ", sectionStart);
     const header = hasGitHeader ? patch.slice(sectionStart + "diff --git ".length, headerEnd) : "";
-    const first = hasGitHeader ? parseGitHeaderToken(header, 0) : undefined;
-    const second = first ? parseGitHeaderToken(header, first.next) : undefined;
-    let path = normalizedPatchToken(second?.value || first?.value || "");
-    let oldPathValue = normalizedPatchToken(first?.value || "");
+    const parsedHeader = hasGitHeader ? parseGitDiffHeaderPaths(header) : { oldPath: "", newPath: "" };
+    let path = parsedHeader.newPath;
+    let oldPathValue = parsedHeader.oldPath;
+    let headerOldPath = "";
+    let headerNewPath = "";
+    let inHunk = false;
 
     let lineStart = sectionStart;
     let lineCount = 0;
@@ -765,10 +826,16 @@ function scanPatchSections(
       const newline = patch.indexOf("\n", lineStart);
       const lineEnd = newline < 0 || newline >= sectionEnd ? sectionEnd : newline;
       const lineLength = lineEnd - lineStart;
-      if (!hasGitHeader && !oldPathValue && patch.startsWith("--- ", lineStart)) {
-        oldPathValue = normalizedPatchHeaderPath(patch.slice(lineStart + 4, Math.min(lineEnd, lineStart + 4_096)));
-      } else if (!hasGitHeader && !path && patch.startsWith("+++ ", lineStart)) {
-        path = normalizedPatchHeaderPath(patch.slice(lineStart + 4, Math.min(lineEnd, lineStart + 4_096)));
+      if (!inHunk) {
+        if (patch.startsWith("@@", lineStart)) {
+          inHunk = true;
+        } else if (!headerOldPath && patch.startsWith("--- ", lineStart)) {
+          headerOldPath = normalizedPatchHeaderPath(patch.slice(lineStart + 4, Math.min(lineEnd, lineStart + 4_096)));
+          if (headerOldPath) oldPathValue = headerOldPath;
+        } else if (!headerNewPath && patch.startsWith("+++ ", lineStart)) {
+          headerNewPath = normalizedPatchHeaderPath(patch.slice(lineStart + 4, Math.min(lineEnd, lineStart + 4_096)));
+          if (headerNewPath) path = headerNewPath;
+        }
       }
       if ((lineLength >= 13 && patch.startsWith("Binary files ", lineStart)) ||
         (lineLength >= 16 && patch.startsWith("GIT binary patch", lineStart))) {

@@ -54,4 +54,29 @@ describe("global keyboard focus", () => {
       .toContain("color: var(--color-accent-text)");
     expect(compiled).toMatch(/\.bg-accent\s*\{\s*background-color: var\(--color-accent\)/);
   });
+
+  it("compiles subtle and info color tokens and preserves focus-visible for non-input buttons inside fields", async () => {
+    const { compile } = await import("tailwindcss");
+    const css = await readFile(resolve(process.cwd(), "src/app.css"), "utf8");
+    const controls = await readFile(resolve(process.cwd(), "src/ui/controls.css"), "utf8");
+    expect(css).not.toContain(".am-field__control button");
+    const inputPolicyBlock = controls.match(/@layer input-policy\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(inputPolicyBlock).not.toContain(".am-field__control button");
+    expect(controls).toContain(".am-field__control button:not(:disabled):focus-visible");
+    expect(controls).toContain(".am-button:not(:disabled):focus-visible");
+
+    const compiler = await compile(css.replace('@import "tailwindcss";',
+      "@layer theme, base, components, utilities; @tailwind utilities;"), {
+        base: resolve(process.cwd(), "src"),
+        loadStylesheet: async (id, base) => {
+          const path = resolve(base, id);
+          return { path, base: dirname(path), content: await readFile(path, "utf8") };
+        }
+      });
+    const compiled = compiler.build(["bg-subtle", "hover:bg-subtle", "bg-info", "text-info"]);
+    expect(compiled).toMatch(/\.bg-subtle\s*\{\s*background-color: var\(--color-subtle\)/);
+    expect(compiled).toMatch(/\.hover\\:bg-subtle[\s\S]*?background-color: var\(--color-subtle\)/);
+    expect(compiled).toMatch(/\.bg-info\s*\{\s*background-color: var\(--color-info\)/);
+    expect(compiled).toMatch(/\.text-info\s*\{\s*color: var\(--color-info\)/);
+  });
 });

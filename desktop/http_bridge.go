@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"html"
 	"io"
@@ -42,14 +43,14 @@ func (bridge *desktopHTTPBridge) ServeHTTP(writer http.ResponseWriter, incoming 
 		if startErr == nil {
 			startErr = errors.New("本地服务启动失败")
 		}
-		writeDesktopStartupError(writer, startErr.Error())
+		writeDesktopBridgeError(writer, incoming, startErr.Error())
 		return
 	}
 
 	endpoint := service.Endpoint()
 	target, err := url.Parse(endpoint.Origin)
 	if err != nil {
-		writeDesktopStartupError(writer, err.Error())
+		writeDesktopBridgeError(writer, incoming, err.Error())
 		return
 	}
 
@@ -65,7 +66,7 @@ func (bridge *desktopHTTPBridge) ServeHTTP(writer http.ResponseWriter, incoming 
 	if isRoot && !bridge.bootstrapped {
 		bootstrapURL, parseErr := url.Parse(endpoint.BootstrapURL)
 		if parseErr != nil {
-			writeDesktopStartupError(writer, parseErr.Error())
+			writeDesktopBridgeError(writer, incoming, parseErr.Error())
 			return
 		}
 		requestURL = *bootstrapURL
@@ -86,7 +87,7 @@ func (bridge *desktopHTTPBridge) ServeHTTP(writer http.ResponseWriter, incoming 
 
 	response, err := bridge.client.Do(outgoing)
 	if err != nil {
-		writeDesktopStartupError(writer, err.Error())
+		writeDesktopBridgeError(writer, incoming, err.Error())
 		return
 	}
 	defer response.Body.Close()
@@ -95,6 +96,27 @@ func (bridge *desktopHTTPBridge) ServeHTTP(writer http.ResponseWriter, incoming 
 	}
 	copyDesktopResponseHeaders(writer.Header(), response.Header)
 	writer.WriteHeader(response.StatusCode)
+	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		flusher, canFlush := writer.(http.Flusher)
+		if canFlush {
+			flusher.Flush()
+		}
+		buf := make([]byte, 4096)
+		for {
+			n, readErr := response.Body.Read(buf)
+			if n > 0 {
+				if _, writeErr := writer.Write(buf[:n]); writeErr != nil {
+					return
+				}
+				if canFlush {
+					flusher.Flush()
+				}
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}
 	_, _ = io.Copy(writer, response.Body)
 }
 
@@ -129,6 +151,22 @@ func desktopHopByHopHeader(name string) bool {
 	default:
 		return false
 	}
+}
+
+func writeDesktopBridgeError(writer http.ResponseWriter, incoming *http.Request, message string) {
+	if incoming != nil && strings.HasPrefix(incoming.URL.Path, "/v1/") {
+		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(writer).Encode(map[string]any{
+			"error": map[string]any{
+				"code":      "service_unavailable",
+				"message":   redactLogText(message),
+				"retryable": true,
+			},
+		})
+		return
+	}
+	writeDesktopStartupError(writer, message)
 }
 
 func writeDesktopStartupError(writer http.ResponseWriter, message string) {

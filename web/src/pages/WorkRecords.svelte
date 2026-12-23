@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { Button, Checkbox, DatePicker, Input, Select, Field, FieldGroup } from "../ui";
+  import { Button, Checkbox, DatePicker, Input, Select, Field, FieldGroup, hasOpenModal } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
   import { Bot, ChevronDown, ChevronRight, Filter, RefreshCw, Search, Trash2 } from "lucide-svelte";
   import { api } from "../lib/api";
-  import { t } from "../lib/i18n.svelte";
+  import { localeInfo, t } from "../lib/i18n.svelte";
   import { queryClient } from "../lib/query";
-  import { location } from "../lib/router.svelte";
+  import { location, setQueryParam } from "../lib/router.svelte";
   import {
     cleanWorkCondition,
     type WorkQuery,
@@ -29,6 +29,8 @@
   let condition = $state<WorkCondition>({ join: "and", conditions: [] });
   let advanced = $state(false);
   let filterName = $state("");
+  let selectedFilterId = $state("");
+  let pageSize = $state(50);
   let query = $state<WorkQuery>({ limit: 50 });
   let expanded = $state<string[]>([]);
   let selected = $state<string[]>([]);
@@ -36,17 +38,33 @@
     typeof matchMedia !== "undefined" && matchMedia("(min-width: 1100px)").matches
   );
   let clearQuery = $state<WorkQuery | null>(null);
+  let pendingDeleteFilter = $state<WorkFilter | null>(null);
   const records = createQuery<WorkPage>(() => ({
     queryKey: ["work-records", query],
     queryFn: () => api("/work-records/query", { body: query }),
     refetchInterval: 5000
   }));
+  const pageRecordIds = $derived((records.data?.items ?? []).map((item) => item.id));
+  const allPageSelected = $derived(
+    pageRecordIds.length > 0 && pageRecordIds.every((id) => selected.includes(id))
+  );
+  const somePageSelected = $derived(
+    pageRecordIds.some((id) => selected.includes(id)) && !allPageSelected
+  );
+  function toggleSelectAllPage(checked: boolean) {
+    if (checked) {
+      selected = [...new Set([...selected, ...pageRecordIds])];
+    } else {
+      const pageSet = new Set(pageRecordIds);
+      selected = selected.filter((id) => !pageSet.has(id));
+    }
+  }
   const filters = createQuery<{ items: WorkFilter[] }>(() => ({
     queryKey: ["work-filters"],
     queryFn: () => api("/work-record-filters")
   }));
   const saveFilter = createMutation(() => ({
-    mutationFn: () => api("/work-record-filters", { body: { name: filterName, query } }),
+    mutationFn: () => api("/work-record-filters", { body: { name: filterName, query: buildQuery() } }),
     onSuccess: () => {
       filterName = "";
       void queryClient.invalidateQueries({ queryKey: ["work-filters"] });
@@ -54,7 +72,11 @@
   }));
   const deleteFilter = createMutation(() => ({
     mutationFn: (id: string) => api(`/work-record-filters/${id}`, { method: "DELETE" }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["work-filters"] })
+    onSuccess: (_result, id) => {
+      if (pendingDeleteFilter?.id === id) pendingDeleteFilter = null;
+      if (selectedFilterId === id) selectedFilterId = "";
+      void queryClient.invalidateQueries({ queryKey: ["work-filters"] });
+    }
   }));
   const clear = createMutation(() => ({
     mutationFn: () => api("/work-records/clear", { body: { query: clearQuery, confirm: true } }),
@@ -65,21 +87,74 @@
       void queryClient.invalidateQueries({ queryKey: ["work-records"] });
     }
   }));
-  function apply() {
-    const extra = cleanWorkCondition(condition);
+  function safeISO(value?: string): string | undefined {
+    if (!value) return undefined;
+    const d = new Date(value);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
+  }
+  function stripTopProjectCondition(filter?: WorkCondition): WorkCondition | undefined {
+    if (!filter) return undefined;
+    if (filter.field === "project_id" && filter.operator === "eq") return undefined;
+    if ((!filter.join || filter.join === "and") && filter.conditions) {
+      const remaining = filter.conditions.filter(
+        (c) => !(c.field === "project_id" && c.operator === "eq")
+      );
+      return remaining.length ? { ...filter, conditions: remaining } : undefined;
+    }
+    return filter;
+  }
+  function extractTopProjectCondition(filter?: WorkCondition): {
+    projectId: string;
+    rest: WorkCondition;
+  } {
+    if (!filter) return { projectId: "", rest: { join: "and", conditions: [] } };
+    if (filter.field === "project_id" && filter.operator === "eq") {
+      return { projectId: filter.value ?? "", rest: { join: "and", conditions: [] } };
+    }
+    if ((!filter.join || filter.join === "and") && filter.conditions) {
+      const proj = filter.conditions.find(
+        (c) => c.field === "project_id" && c.operator === "eq" && Boolean(c.value)
+      );
+      if (proj) {
+        const remaining = filter.conditions.filter((c) => c !== proj);
+        if (remaining.length === 1 && remaining[0].conditions) {
+          return { projectId: proj.value ?? "", rest: remaining[0] };
+        }
+        return {
+          projectId: proj.value ?? "",
+          rest: { join: filter.join ?? "and", conditions: remaining }
+        };
+      }
+    }
+    return { projectId: "", rest: filter.conditions ? filter : { join: "and", conditions: [filter] } };
+  }
+  function buildQuery(): WorkQuery {
+    const cleaned = cleanWorkCondition(condition);
+    const extra = projectID ? stripTopProjectCondition(cleaned) : cleaned;
     const conditions: WorkCondition[] = [];
     if (projectID) conditions.push({ field: "project_id", operator: "eq", value: projectID });
     if (extra) conditions.push(extra);
-    query = {
+    return {
       search,
-      from: from ? new Date(from).toISOString() : undefined,
-      until: until ? new Date(until).toISOString() : undefined,
+      from: safeISO(from),
+      until: safeISO(until),
       include_changes: includeChanges,
       filter: conditions.length ? { join: "and", conditions } : undefined,
-      limit: 50,
+      limit: pageSize,
       offset: 0
     };
+  }
+  function clearDeepLinkParams() {
+    const params = new URLSearchParams(location.search);
+    if (params.has("record")) setQueryParam("record", null, true);
+    if (params.has("run")) setQueryParam("run", null, true);
+    requested = "";
+    requestedRun = "";
+  }
+  function apply() {
+    query = buildQuery();
     selected = [];
+    clearDeepLinkParams();
   }
   function reset() {
     search = "";
@@ -88,32 +163,38 @@
     projectID = "";
     includeChanges = false;
     condition = { join: "and", conditions: [] };
+    selectedFilterId = "";
     apply();
   }
   function load(f: WorkFilter) {
-    query = { ...f.query, offset: 0, limit: 50 };
+    selectedFilterId = f.id;
+    query = { ...f.query, offset: 0, limit: pageSize };
     search = f.query.search ?? "";
-    from = localDate(f.query.from);
-    until = localDate(f.query.until);
-    projectID = "";
-    condition = f.query.filter ?? { join: "and", conditions: [] };
+    from = f.query.from ?? "";
+    until = f.query.until ?? "";
+    const extracted = extractTopProjectCondition(f.query.filter);
+    projectID = extracted.projectId;
+    condition = extracted.rest;
     includeChanges = Boolean(f.query.include_changes);
     advanced = true;
     selected = [];
+    clearDeepLinkParams();
   }
-  function localDate(value?: string) {
-    if (!value) return "";
+  function formatRecordTime(value: string): string {
     const d = new Date(value);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    return Number.isFinite(d.getTime()) ? d.toLocaleString(localeInfo.value) : value;
   }
   function toggle(id: string) {
     expanded = expanded.includes(id) ? expanded.filter((v) => v !== id) : [...expanded, id];
   }
   let requested = $state("");
+  let requestedRun = $state("");
   $effect(() => {
     const params = new URLSearchParams(location.search);
     const id = params.get("record") ?? "";
-    if (id && id !== requested) {
+    if (!id) {
+      requested = "";
+    } else if (id !== requested) {
       requested = id;
       query = {
         filter: { field: "id", operator: "eq", value: id },
@@ -122,13 +203,17 @@
       };
       expanded = [id];
     }
-    const run = params.get("run");
-    if (run && !id)
+    const run = params.get("run") ?? "";
+    if (!run) {
+      requestedRun = "";
+    } else if (!id && run !== requestedRun) {
+      requestedRun = run;
       query = {
         filter: { field: "run_id", operator: "eq", value: run },
         include_changes: true,
         limit: 50
       };
+    }
   });
   const projectName = (record: WorkRecord) =>
     context.projects.find((p) => p.id === record.project_id)?.name ?? record.project_id;
@@ -138,10 +223,42 @@
       (
         {
           created: "create",
+          create: "create",
           updated: "update",
+          update: "update",
           deleted: "delete",
+          delete: "delete",
           forked: "fork",
-          message: "send"
+          fork: "fork",
+          message: "send",
+          send: "send",
+          committed: "commit",
+          commit: "commit",
+          "merge-worktree": "merge",
+          worktree_merged: "merge",
+          merged: "merge",
+          merge: "merge",
+          "create-pr": "createPr",
+          pr_created: "createPr",
+          validated: "validate",
+          validate: "validate",
+          rolled_back: "rollback",
+          rollback: "rollback",
+          decided: "decide",
+          decide: "decide",
+          archived: "archive",
+          archive: "archive",
+          restored: "restore",
+          restore: "restore",
+          paused: "pause",
+          pause: "pause",
+          resumed: "resume",
+          resume: "resume",
+          cancelled: "cancel",
+          canceled: "cancel",
+          cancel: "cancel",
+          stopped: "stop",
+          stop: "stop"
         } as Record<string, string>
       )[verb] ?? verb;
     const label = t(`work.${key}`);
@@ -149,18 +266,63 @@
       (
         {
           issue: t("shell.issues"),
-          agent: "Agent",
+          comment: t("issues.comment"),
+          agent: t("work.agent"),
           project: t("work.project"),
           graph: t("shell.conversations"),
           node: t("shell.conversations"),
           resource: t("shell.resources"),
           memory: t("shell.memories"),
-          schedule: t("shell.schedules")
+          schedule: t("shell.schedules"),
+          inspiration: t("inspirations.title"),
+          skill: t("mcp.skillsTab"),
+          mcp: t("mcp.tab"),
+          approval: t("settings.approvalMode"),
+          goal: t("issues.goal"),
+          checkpoint: t("gitOps.rollbackShort"),
+          run: "Run"
         } as Record<string, string>
       )[record.object_type] ?? record.object_type;
     return label.startsWith("work.") ? record.action : `${label} · ${kind || record.kind}`;
   };
+  function changePageSize(nextSize: number) {
+    pageSize = nextSize;
+    query = { ...query, limit: nextSize, offset: 0 };
+  }
+  const activeLimit = $derived(query.limit ?? pageSize);
+  const totalRecords = $derived(records.data?.total ?? 0);
+  const rangeStart = $derived(totalRecords > 0 ? (query.offset ?? 0) + 1 : 0);
+  const rangeEnd = $derived(
+    totalRecords > 0 ? Math.min(totalRecords, (query.offset ?? 0) + (records.data?.items.length ?? 0)) : 0
+  );
+  const clearSummary = $derived.by(() => {
+    const parts: string[] = [t("work.total", { count: totalRecords })];
+    if (query.search?.trim()) parts.push(`${t("work.search")}: ${query.search.trim()}`);
+    const appliedProjectId = extractTopProjectCondition(query.filter).projectId;
+    if (appliedProjectId) {
+      const proj = context.projects.find((p) => p.id === appliedProjectId)?.name ?? appliedProjectId;
+      parts.push(`${t("work.project")}: ${proj}`);
+    }
+    if (query.from) parts.push(`${t("work.from")}: ${formatRecordTime(query.from)}`);
+    if (query.until) parts.push(`${t("work.until")}: ${formatRecordTime(query.until)}`);
+    return parts.join(" · ");
+  });
+  function isNarrowDrawerViewport(): boolean {
+    if (typeof window === "undefined") return false;
+    if (typeof matchMedia === "function") return matchMedia("(max-width: 1100px)").matches;
+    return window.innerWidth <= 1100;
+  }
 </script>
+
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === "Escape" && showAssistant && !clearQuery && !hasOpenModal() && isNarrowDrawerViewport()) {
+      event.preventDefault();
+      event.stopPropagation();
+      showAssistant = false;
+    }
+  }}
+/>
 
 <div class="flex h-full min-h-0 flex-col" data-work-records>
   <header
@@ -208,8 +370,8 @@
           >{/snippet}
         </FieldGroup>
         <FieldGroup data-field-group="work-dates">
-          <Field label={t("work.from")}><DatePicker type="datetime-local" bind:value={from} /></Field>
-          <Field label={t("work.until")}><DatePicker type="datetime-local" bind:value={until} /></Field>
+          <Field label={t("work.from")}><DatePicker type="datetime-local" iso bind:value={from} /></Field>
+          <Field label={t("work.until")}><DatePicker type="datetime-local" iso bind:value={until} /></Field>
         </FieldGroup>
         {#if advanced}<div class="max-h-72 overflow-auto">
             <WorkFilterBuilder bind:value={condition} />
@@ -225,6 +387,7 @@
           <Select
             class="!w-auto max-w-full text-xs"
             aria-label={t("work.saved")}
+            bind:value={selectedFilterId}
             onchange={(e) => {
               const f = filters.data?.items.find((f) => f.id === e.currentTarget.value);
               if (f) load(f);
@@ -248,7 +411,10 @@
                 class="text-2xs"
                 disabled={deleteFilter.isPending}
                 aria-label={`${t("common.delete")} ${f.name}`}
-                onclick={() => deleteFilter.mutate(f.id)}>{f.name} ×</Button
+                onclick={() => {
+                  deleteFilter.reset();
+                  pendingDeleteFilter = f;
+                }}>{f.name} ×</Button
               >{/each}{/if}
         </div>
       </form>
@@ -259,7 +425,19 @@
         <table class="w-full min-w-[900px] border-collapse text-left text-xs">
           <thead class="sticky top-0 z-10 whitespace-nowrap bg-surface-subtle text-2xs text-muted"
             ><tr
-              ><th class="p-3">{t("work.detail")}</th><th class="p-3">{t("work.time")}</th><th
+              ><th class="p-3"
+                ><div class="flex items-center gap-2">
+                  <Checkbox
+                    type="checkbox"
+                    checked={allPageSelected}
+                    indeterminate={somePageSelected}
+                    disabled={!pageRecordIds.length}
+                    aria-label={t("work.selected", { count: pageRecordIds.length })}
+                    onchange={(e) => toggleSelectAllPage(e.currentTarget.checked)}
+                  />
+                  <span>{t("work.detail")}</span>
+                </div></th
+              ><th class="p-3">{t("work.time")}</th><th
                 class="p-3">{t("work.action")}</th
               ><th class="p-3">{t("work.object")}</th><th class="p-3">{t("work.project")}</th><th
                 class="p-3">{t("work.outcome")}</th
@@ -282,7 +460,8 @@
                           ? [...selected, record.id]
                           : selected.filter((id) => id !== record.id))}
                     /><button
-                      class="grid size-7 place-items-center"
+                      type="button"
+                      class="grid size-7 cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-muted hover:bg-surface-hover hover:text-text"
                       aria-label={`${t("work.detail")} ${record.id}`}
                       aria-expanded={expanded.includes(record.id)}
                       onclick={() => toggle(record.id)}
@@ -293,7 +472,7 @@
                   </div></td
                 >
                 <td class="whitespace-nowrap p-3"
-                  ><time>{new Date(record.occurred_at).toLocaleString()}</time></td
+                  ><time>{formatRecordTime(record.occurred_at)}</time></td
                 >
                 <td class="p-3"
                   ><strong class="whitespace-nowrap" title={record.action}
@@ -344,15 +523,35 @@
       <footer
         class="flex flex-wrap items-center justify-between gap-2 border-t border-border p-3 text-xs"
       >
-        <div>
-          {t("work.total", { count: records.data?.total ?? 0 })} · {t("work.selected", {
-            count: selected.length
-          })}
+        <div class="flex flex-wrap items-center gap-2">
+          <span>
+            {t("work.total", { count: totalRecords })}
+            {#if totalRecords > 0}
+              <span class="tabular-nums text-muted">({rangeStart}–{rangeEnd} / {totalRecords})</span>
+            {/if}
+            · {t("work.selected", { count: selected.length })}
+          </span>
+          {#if selected.length > 0}
+            <Button type="button" controlSize="sm" variant="ghost" onclick={() => (selected = [])}>
+              {t("work.reset")}
+            </Button>
+          {/if}
         </div>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <Select
+            class="!w-auto text-xs"
+            controlSize="sm"
+            aria-label={t("work.total", { count: pageSize })}
+            value={String(pageSize)}
+            onchange={(e) => changePageSize(Number(e.currentTarget.value))}
+          >
+            <option value="25">25</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </Select>
           <Button
             type="button" variant="danger"
-            disabled={!records.data?.total}
+            disabled={!totalRecords}
             onclick={() => {
               clear.reset();
               clearQuery = { ...query, until: query.until || new Date().toISOString() };
@@ -360,30 +559,47 @@
           ><Button
             type="button"
             disabled={!query.offset}
-            onclick={() => (query = { ...query, offset: Math.max(0, (query.offset ?? 0) - 50) })}
+            onclick={() => (query = { ...query, offset: Math.max(0, (query.offset ?? 0) - activeLimit) })}
             >{t("work.previous")}</Button
           ><Button
             type="button"
-            disabled={(query.offset ?? 0) + 50 >= (records.data?.total ?? 0)}
-            onclick={() => (query = { ...query, offset: (query.offset ?? 0) + 50 })}
+            disabled={(query.offset ?? 0) + activeLimit >= totalRecords}
+            onclick={() => (query = { ...query, offset: (query.offset ?? 0) + activeLimit })}
             >{t("work.next")}</Button
           >
         </div>
       </footer>
     </section>
-    {#if showAssistant}<div
+    {#if showAssistant}
+      <div
+        role="presentation"
+        aria-hidden="true"
+        class="fixed inset-0 z-40 hidden bg-backdrop max-[1100px]:block"
+        onclick={() => (showAssistant = false)}
+      ></div>
+      <div
         class="w-[360px] shrink-0 max-[1100px]:fixed max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 max-[1100px]:w-[min(100vw,420px)] max-[1100px]:shadow-xl"
       >
         <WorkAssistant {query} {selected} onClose={() => (showAssistant = false)} />
-      </div>{/if}
+      </div>
+    {/if}
   </div>
 </div>
 {#if clearQuery}<ConfirmDialog
-    title={t("work.clear")}
+    title={`${t("work.clear")} · ${clearSummary}`}
     description={t("work.clearHint")}
     confirmLabel={t("work.clear")}
     busy={clear.isPending}
     error={clear.error}
     onConfirm={() => clear.mutate()}
     onCancel={() => (clearQuery = null)}
+  />{/if}
+{#if pendingDeleteFilter}<ConfirmDialog
+    title={`${t("common.delete")} · ${pendingDeleteFilter.name}`}
+    description={t("common.confirmDelete")}
+    confirmLabel={t("common.delete")}
+    busy={deleteFilter.isPending}
+    error={deleteFilter.error}
+    onConfirm={() => { if (pendingDeleteFilter) deleteFilter.mutate(pendingDeleteFilter.id); }}
+    onCancel={() => (pendingDeleteFilter = null)}
   />{/if}

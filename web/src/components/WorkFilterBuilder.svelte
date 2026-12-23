@@ -4,26 +4,56 @@
   import { t } from "../lib/i18n.svelte";
   import { workFields, type WorkCondition } from "../lib/workRecords";
   let { value = $bindable(), depth = 0 }: { value: WorkCondition; depth?: number } = $props();
+
+  function formatFieldLabel(field: string): string {
+    switch (field) {
+      case "action":
+        return t("work.action");
+      case "project_id":
+        return t("work.project");
+      case "object_type":
+        return `${t("work.object")} (${t("resources.kind")})`;
+      case "object_id":
+        return `${t("work.object")} ID`;
+      case "outcome":
+        return t("work.outcome");
+      case "client_id":
+        return t("work.client");
+      case "agent_id":
+        return `${t("work.agent")} ID`;
+      case "issue_id":
+        return `${t("shell.issues")} ID`;
+      case "title":
+        return t("memories.title");
+      case "id":
+        return "ID";
+      default:
+        return field
+          .split("_")
+          .map((part) => (part === "id" ? "ID" : part.charAt(0).toUpperCase() + part.slice(1)))
+          .join(" ");
+    }
+  }
 </script>
 
 <fieldset class="min-w-0 rounded-md border border-border p-3" data-work-filter-group>
   <legend class="px-1 text-xs">{t("work.advanced")} · {depth + 1}</legend>
-  <div class="mb-2 flex flex-wrap gap-2">
-    <Select aria-label="AND / OR" class="!w-auto" bind:value={value.join}
-      ><option value="and">AND</option><option value="or">OR</option></Select
+  <div class="mb-2 flex flex-wrap items-center gap-2">
+    <Select controlSize="sm" aria-label={t("work.joinMode")} class="!w-auto" bind:value={value.join}
+      ><option value="and">{t("work.joinAnd")}</option><option value="or">{t("work.joinOr")}</option></Select
     >
-    <button
+    <Button
+      controlSize="sm"
       type="button"
-      class="rounded border border-border px-2 text-xs"
       onclick={() =>
         (value.conditions ??= []).push({ field: "action", operator: "contains", value: "" })}
-      >{t("work.condition")}</button
+      >{t("work.condition")}</Button
     >
-    {#if depth < 4}<button
+    {#if depth < 4}<Button
+        controlSize="sm"
         type="button"
-        class="rounded border border-border px-2 text-xs"
         onclick={() => (value.conditions ??= []).push({ join: "or", conditions: [] })}
-        >{t("work.group")}</button
+        >{t("work.group")}</Button
       >{/if}
   </div>
   <div class="grid gap-2">
@@ -36,7 +66,7 @@
             />
           {:else}<div class="grid grid-cols-[1fr_1fr_1.3fr] gap-2 max-sm:grid-cols-1">
               <Select aria-label={t("work.object")} bind:value={condition.field}
-                >{#each workFields as field}<option value={field}>{field}</option>{/each}</Select
+                >{#each workFields as field}<option value={field}>{formatFieldLabel(field)}</option>{/each}</Select
               >
               <Select aria-label={t("work.condition")} bind:value={condition.operator}
                 >{#each ["eq", "ne", "contains", "not_contains"] as operator}<option

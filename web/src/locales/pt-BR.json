@@ -17,7 +17,9 @@
     "darkMode": "Modo escuro",
     "lightMode": "Modo claro",
     "confirmDelete": "Excluir? Esta ação não pode ser desfeita.",
-    "unsavedChanges": "Há alterações não salvas. Sair mesmo assim?"
+    "unsavedChanges": "Há alterações não salvas. Sair mesmo assim?",
+    "error": "Erro",
+    "empty": "Vazio"
   },
   "status": {
     "idle": "Idle",
@@ -125,7 +127,8 @@
     "recentActivity": "Atualizações recentes",
     "title": "Visão geral",
     "noProjectNote": "Nenhuma observação do projeto",
-    "newIssue": "Nova tarefa"
+    "newIssue": "Nova tarefa",
+    "openTasks": "Tarefas abertas"
   },
   "resources": {
     "notFound": "Este recurso não foi encontrado no projeto",
@@ -141,6 +144,8 @@
     "path": "Localização",
     "status": "Estado",
     "updatedAt": "Atualizado",
+    "browse": "Explorar",
+    "operations": "Ações",
     "open": "Abrir",
     "openWith": "Abrir pasta de código",
     "openCodeDirectory": "Abra o diretório de código com uma aplicação local",
@@ -532,7 +537,41 @@
     "computerUseInstalled": "open-computer-use {{version}} instalado",
     "computerUseInstallHint": "Se não estiver instalado, instale acima; o open-computer-use solicitará Acessibilidade e Gravação de Tela.",
     "computerUseInstalling": "Instalando…",
-    "computerUseNotInstalled": "open-computer-use não está instalado"
+    "computerUseNotInstalled": "open-computer-use não está instalado",
+    "approvalMode": "Aprovação de comandos e ferramentas",
+    "approvalModeHint": "Define se os agentes pedem aprovação antes de executar comandos ou editar arquivos",
+    "approvalFullAccess": "Acesso total (padrão)",
+    "approvalAutoEdits": "Aceitar edições, aprovar comandos",
+    "approvalSupervised": "Supervisionado (aprovar edições e comandos)",
+    "relayTab": "Relay E2E",
+    "relayTitle": "Relay criptografado E2E (acesso público)",
+    "relayDesc": "Exponha seu Teamva local por meio de um relay cego em Rust auto-hospedado (relay/). A criptografia E2E (X25519 + PSK + AES-256-GCM) só é descriptografada entre cliente e host.",
+    "relayStatusLabel": "Status: ",
+    "relayStatusConnected": "Conectado",
+    "relayStatusReconnecting": "Reconectando…",
+    "relayStatusDisabled": "Desativado",
+    "relayEnableToggle": "Ativar relay criptografado E2E",
+    "relayUrl": "URL pública do relay",
+    "relayUrlHint": "Suporta wss://, ws://, https:// ou http://",
+    "relayTunnelId": "ID do túnel",
+    "relayTunnelIdHint": "4–64 caracteres: letras, dígitos, - ou _",
+    "relayHostToken": "Token de registro do host (opcional)",
+    "relayHostTokenHint": "Necessário apenas se o relay usar --token; deixe em branco para manter",
+    "relayPassphrase": "Frase de pareamento E2E",
+    "relayPassphraseHint": "Mínimo 8 caracteres; salva localmente (0600) e nunca enviada ao relay",
+    "relayKeepSecret": "Configurado; deixe em branco para manter",
+    "relaySave": "Salvar configurações do relay",
+    "relaySavedEnabled": "Salvo e túnel relay E2E iniciado",
+    "relaySavedDisabled": "Relay E2E desativado",
+    "relayClientCmdTitle": "Comando de proxy nativo (imune a MITM por CA maliciosa)",
+    "relayBrowserUrlTitle": "URL direta do navegador (requer --web-dir no relay)",
+    "relayCopy": "Copiar",
+    "relayCopied": "Copiado",
+    "relayConnectTitle": "Conectar via relay criptografado E2E",
+    "relayConnectDesc": "Estabelece um túnel WebCrypto criptografado ponta a ponta (X25519 + PSK + AES-256-GCM) diretamente com seu host Teamva local.",
+    "relayConnectAction": "Conectar e abrir workbench",
+    "relayConnecting": "Autenticando…",
+    "relayMissingFields": "Preencha a URL do relay, ID do túnel e frase secreta"
   },
   "logs": {
     "title": "Logs",
@@ -556,6 +595,20 @@
   "audit": {
     "user": {
       "preferences_updated": "Preferências de usuário atualizadas"
+    },
+    "programming_tool": {
+      "executable_updated": "Caminho do executável da ferramenta atualizado"
+    },
+    "relay": {
+      "updated": "Configurações do relay E2E atualizadas"
+    },
+    "git": {
+      "committed": "Alterações Git confirmadas",
+      "worktree_merged": "Branch isolado da tarefa mesclado",
+      "pr_created": "Pull request criado"
+    },
+    "checkpoint": {
+      "rolled_back": "Checkpoint de execução revertido"
     }
   },
   "errors": {
@@ -644,10 +697,10 @@
     "disabled": "Desactivado",
     "edit": "Editar",
     "deleteAgent": "Apagar agente",
-    "deleteConfirm": "Apagar o agente \"{nome}\"?",
+    "deleteConfirm": "Apagar o agente \"{{name}}\"?",
     "needComputerTitle": "Selecionar computador",
-    "permissionProvider": "Seguir o fornecedor",
-    "permissionModeHint": "As aprovações de ferramentas seguem a política nativa Codex / OpenCode: comandos autorizados pelo provedor são executados diretamente, e uma tarefa só pergunta quando o provedor faz.",
+    "permissionProvider": "Segue o modo global de aprovação",
+    "permissionModeHint": "Codex, OpenCode e Antigravity seguem o modo global de aprovação da barra superior ou Configurações; ações que exigem revisão pedem confirmação na tarefa.",
     "softwareLockedHint": "Não pode ser alterado após a criação; crie um novo Agent para trocar de software.",
     "unsaved": "Alterações não salvas"
   },
@@ -683,6 +736,8 @@
     "supportedList": "Ferramentas de codificação suportadas",
     "codexDesc": "Agente de codificação local do OpenAI",
     "openCodeDesc": "Agente de codificação local de código aberto com runtime integrado",
+    "antigravityDesc": "Agente de programação local do Google DeepMind (Antigravity CLI)",
+    "piDesc": "Agente leve de programação em terminal de código aberto (Pi CLI)",
     "columns": {
       "tool": "Ferramenta de codificação",
       "status": "Estado / conexão",
@@ -730,6 +785,20 @@
         "health": "Verificar a saúde do serviço OpenCode",
         "authentication": "Verificar as conexões de Provider",
         "models": "Listar os modelos disponíveis"
+      },
+      "antigravity": {
+        "executable": "Procurar o executável Antigravity CLI",
+        "version": "Ler a versão do Antigravity",
+        "server": "Verificar o serviço ACP do Antigravity",
+        "authentication": "Verificar o login do Antigravity",
+        "models": "Listar os modelos disponíveis"
+      },
+      "pi": {
+        "executable": "Procurar o executável Pi",
+        "version": "Ler a versão do Pi",
+        "server": "Verificar o ambiente RPC do Pi",
+        "authentication": "Verificar credenciais do provedor",
+        "models": "Listar os modelos disponíveis"
       }
     },
     "runtimeTitle": "Runtimes das ferramentas de programação",
@@ -749,6 +818,9 @@
     "executableUnavailable": "Este runtime não oferece suporte a caminhos de executável personalizados."
   },
   "issues": {
+    "waitingApproval": "Aguardando aprovação",
+    "toolArgs": "Argumentos",
+    "toolOutput": "Resultado",
     "draftAttachmentsLimit": "O limite de imagens dos rascunhos foi atingido. Remova imagens não enviadas de outras sessões e tente novamente.",
     "noPendingApprovals": "Nenhuma aprovação pendente",
     "summaryMissing": "O Agent não publicou um resumo público. Abra a sessão para revisar o resultado.",
@@ -761,11 +833,11 @@
     "titleField": "Título",
     "editTitle": "Editar título da tarefa",
     "descriptionField": "Designação das mercadorias",
-    "createWorktree": "Git worktree hint",
-    "worktreeDesc": "Quando marcado, os agentes são solicitados a criar uma worktree dedicada ao Git antes de tocar no repo e relatar seu caminho em um comentário.",
-    "worktreeHint": "O projeto tem uma pasta de código Git; a dica da árvore de trabalho está disponível",
+    "createWorktree": "Usar branch Git isolado (Worktree)",
+    "worktreeDesc": "Cria automaticamente um diretório Git worktree exclusivo para esta tarefa, permitindo alterações paralelas sem conflito e mesclagem ou PR ao concluir.",
+    "worktreeHint": "Repositório Git detectado — branch worktree isolado disponível",
     "worktreeDisabledHint": "Ligar pelo menos uma pasta de código Git para activar esta",
-    "worktreeEnabled": "Dica da árvore de trabalho Git habilitada",
+    "worktreeEnabled": "Branch Git isolado",
     "count": "Tarefas {{count}}",
     "listLabel": "Lista de tarefas",
     "noIssues": "Sem tarefas ainda",

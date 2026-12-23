@@ -493,6 +493,38 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /system/relay:
+    get:
+      operationId: getRelayConfig
+      summary: Read E2E encrypted relay tunnel configuration and live status
+      description: Returns the configured blind relay server URL, tunnel ID, connection status, and whether a passphrase is set; never echoes the passphrase.
+      tags: [Identity]
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "401": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: updateRelayConfig
+      summary: Update E2E encrypted relay tunnel settings
+      description: Local authenticated loopback sessions only (requires CSRF and same-origin). Updates the blind relay tunnel configuration immediately.
+      tags: [Identity]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                enabled: {type: boolean}
+                relay_url: {type: string}
+                tunnel_id: {type: string}
+                host_token: {type: string}
+                passphrase: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /system/programming-tools:
     get:
       operationId: listProgrammingToolExecutables
@@ -1303,6 +1335,76 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "422": {$ref: "#/components/responses/Error"}
         "501": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/files/search:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+    get:
+      operationId: searchProjectFiles
+      summary: Fuzzy-search local directory resource file paths for composer #file references
+      tags: [Projects]
+      parameters:
+        - name: q
+          in: query
+          schema: {type: string}
+        - name: issue_id
+          in: query
+          description: Optional Issue ID; when the Issue has an active isolated Git worktree, walks and returns paths inside that worktree
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: Maximum number of file paths returned (clamped to 100)
+          schema: {type: integer, minimum: 1, maximum: 100, default: 30}
+        - name: include_dirs
+          in: query
+          description: Include directory entries in search results when true/1
+          schema: {type: boolean, default: false}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/resources/{resource_id}/files/tree:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+      - {$ref: "#/components/parameters/ResourceID"}
+    get:
+      operationId: listProjectResourceFiles
+      summary: List directory entries inside a local directory resource for remote/local preview
+      tags: [Projects]
+      parameters:
+        - name: path
+          in: query
+          schema: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/resources/{resource_id}/files/content:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+      - {$ref: "#/components/parameters/ResourceID"}
+    get:
+      operationId: getProjectResourceFileContent
+      summary: Stream or preview a confined file inside a local directory resource
+      tags: [Projects]
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: {type: string}
+        - name: download
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          description: Raw file stream or bounded text preview
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /projects/{project_id}/git/repositories:
     parameters:
       - {$ref: "#/components/parameters/ProjectID"}
@@ -1315,6 +1417,9 @@ paths:
         - name: refresh
           in: query
           schema: {type: boolean, default: false}
+        - name: issue_id
+          in: query
+          schema: {type: string}
       responses:
         "200": {$ref: "#/components/responses/GitRepositoryList"}
         "404": {$ref: "#/components/responses/Error"}
@@ -1348,6 +1453,9 @@ paths:
         - name: expand_untracked
           in: query
           schema: {type: boolean, default: false}
+        - name: issue_id
+          in: query
+          schema: {type: string}
       responses:
         "200": {$ref: "#/components/responses/GitChangesPage"}
         "400": {$ref: "#/components/responses/Error"}
@@ -1377,6 +1485,9 @@ paths:
         - name: allow_large
           in: query
           schema: {type: boolean, default: false}
+        - name: issue_id
+          in: query
+          schema: {type: string}
       responses:
         "200": {$ref: "#/components/responses/GitDiffResult"}
         "400": {$ref: "#/components/responses/Error"}
@@ -1392,6 +1503,10 @@ paths:
       operationId: refreshProjectGit
       summary: 使项目 Git 临时快照失效并重新发现
       tags: [Projects]
+      parameters:
+        - name: issue_id
+          in: query
+          schema: {type: string}
       responses:
         "200": {$ref: "#/components/responses/Success"}
         "404": {$ref: "#/components/responses/Error"}
@@ -1403,6 +1518,10 @@ paths:
       operationId: streamProjectGitEvents
       summary: 订阅仅含仓库 ID、代次和原因的 Git 失效事件
       tags: [Projects]
+      parameters:
+        - name: issue_id
+          in: query
+          schema: {type: string}
       responses:
         "200":
           description: Git 仓库状态事件流
@@ -1410,6 +1529,118 @@ paths:
             text/event-stream:
               schema: {type: string}
         "404": {$ref: "#/components/responses/Error"}
+        "501": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/git/worktrees:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+    get:
+      operationId: listProjectGitWorktrees
+      summary: List active isolated Issue Git worktrees in the project
+      tags: [Projects]
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/git/worktree-status:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+    get:
+      operationId: getProjectGitWorktreeStatus
+      summary: Inspect active Git branch and per-Issue isolated worktree status
+      tags: [Projects]
+      parameters:
+        - name: issue_id
+          in: query
+          schema: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "501": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/git/commit:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+    post:
+      operationId: commitProjectGitChanges
+      summary: Stage and commit changes in the active project repository or isolated Issue worktree
+      tags: [Projects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                issue_id: {type: string}
+                repository_id: {type: string}
+                message: {type: string, minLength: 1}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "501": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/git/merge-worktree:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+    post:
+      operationId: mergeProjectIssueWorktree
+      summary: Merge an isolated Issue Git worktree branch back into its base branch
+      tags: [Projects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [issue_id]
+              properties:
+                issue_id: {type: string}
+                repository_id: {type: string}
+                cleanup: {type: boolean, default: false}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "501": {$ref: "#/components/responses/Error"}
+  /projects/{project_id}/git/create-pr:
+    parameters:
+      - {$ref: "#/components/parameters/ProjectID"}
+    post:
+      operationId: createProjectGitPullRequest
+      summary: Push active branch and create a pull request via gh CLI or return compare URL
+      tags: [Projects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                issue_id: {type: string}
+                repository_id: {type: string}
+                title: {type: string}
+                body: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
         "501": {$ref: "#/components/responses/Error"}
   /computers/{computer_id}/agents:
     parameters:
@@ -1850,6 +2081,10 @@ paths:
         - name: offset
           in: query
           schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor returned by a previous page
+          schema: {type: string}
         - name: search
           in: query
           description: 标题字面子串，去除首尾空白，Unicode 不区分大小写；不搜索描述或评论。
@@ -2292,6 +2527,42 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "413": {$ref: "#/components/responses/Error"}
         "501": {$ref: "#/components/responses/Error"}
+  /runs/{run_id}/checkpoint:
+    parameters:
+      - {$ref: "#/components/parameters/RunID"}
+    get:
+      operationId: getRunCheckpoint
+      summary: Read pre-run Git tree checkpoint metadata for a Run
+      tags: [Issues]
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "501": {$ref: "#/components/responses/Error"}
+  /runs/{run_id}/checkpoint/rollback:
+    parameters:
+      - {$ref: "#/components/parameters/RunID"}
+    post:
+      operationId: rollbackRunCheckpoint
+      summary: Restore workspace files to the checkpoint captured before this Run
+      tags: [Issues]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                force: {type: boolean, default: false}
+                confirm_cross_agent: {type: boolean, default: false}
+      responses:
+        "200": {$ref: "#/components/responses/Success"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "501": {$ref: "#/components/responses/Error"}
   /runs/{run_id}/stop:
     parameters:
       - {$ref: "#/components/parameters/RunID"}
@@ -2632,13 +2903,16 @@ paths:
   /audit-events:
     get:
       operationId: listAuditEvents
-      summary: 按项目或 Run 查询最近 500 条审计事件
+      summary: 按项目或 Run 分页查询审计事件
       tags: [Audit]
       parameters:
         - {name: project_id, in: query, required: false, schema: {type: string}}
         - {name: run_id, in: query, required: false, schema: {type: string}}
+        - {name: cursor, in: query, required: false, schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 500, default: 500}}
       responses:
         "200": {$ref: "#/components/responses/Page"}
+        "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
@@ -4016,13 +4290,14 @@ components:
     UserPreferences:
       type: object
       additionalProperties: false
-      required: [user_id, locale, locale_explicit, theme, allow_write, appearance, version]
+      required: [user_id, locale, locale_explicit, theme, allow_write, approval_mode, appearance, version]
       properties:
         user_id: {type: string}
         locale: {type: string, enum: [zh-CN, zh-TW, en-US, ja-JP, de-DE, fr-FR, es-ES, pt-BR, ru-RU]}
         locale_explicit: {type: boolean, description: 是否由用户主动选择；false 时客户端跟随操作系统语言}
         theme: {type: string, enum: [system, light, dark]}
         allow_write: {type: boolean}
+        approval_mode: {type: string, enum: [full_access, auto_edits, supervised], description: Command and tool approval mode (defaults to full_access)}
         appearance: {$ref: "#/components/schemas/Appearance"}
         version: {type: integer, format: int64, minimum: 1}
     UpdateUserPreferencesRequest:
@@ -4034,6 +4309,7 @@ components:
         locale: {type: string, enum: [zh-CN, zh-TW, en-US, ja-JP, de-DE, fr-FR, es-ES, pt-BR, ru-RU]}
         theme: {type: string, enum: [system, light, dark]}
         allow_write: {type: boolean}
+        approval_mode: {type: string, enum: [full_access, auto_edits, supervised]}
         appearance:
           allOf:
             - {$ref: "#/components/schemas/Appearance"}
@@ -4297,6 +4573,10 @@ components:
           maxItems: 32
           items: {$ref: "#/components/schemas/IssueWorkItemInput"}
           description: 每项一个独立会话，允许重复 agent_id；确认后的清单是唯一执行依据。工作清单的 JSON 编码总量不超过 128 KiB。
+        plan_mode:
+          type: boolean
+          default: false
+          description: Launch the mentioned Agent(s) in read-only planning mode while still allowing summary comment publication
     IssueWorkItemInput:
       type: object
       additionalProperties: false
@@ -4380,6 +4660,10 @@ components:
           minimum: 1000
           maximum: 100000000
           description: 可选的工作 Agent Token 预算；仅可与 goal=true 一起使用，审核 Run 不计入预算
+        plan_mode:
+          type: boolean
+          default: false
+          description: Run this turn in read-only planning mode without editing workspace files
         expected_issue_version: {type: integer, format: int64, minimum: 1}
     StopRunRequest:
       type: object

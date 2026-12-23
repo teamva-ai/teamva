@@ -14,12 +14,16 @@ func (a *API) getComputerUseStatus(c *gin.Context) {
 	if !a.localComputerUse(c) {
 		return
 	}
-	respond(c, http.StatusOK, computeruse.Detect(), 0)
+	respond(c, http.StatusOK, computeruse.DetectContext(c.Request.Context()), 0)
 }
 
 // Configuration is independent of installation and does not start any desktop
 // control process. The flag is captured only when a new Run is created.
 func (a *API) setComputerUseEnabled(c *gin.Context) {
+	if isMarkedRemoteAccess(c.Request) || (a.externalAccess && IsRemoteAccess(c.Request)) {
+		respondError(c, domain.Forbidden("local_access_required", "请在本机配置 Computer Use"))
+		return
+	}
 	var request struct {
 		ExpectedVersion int64 `json:"expected_version" binding:"required,min=1"`
 		Enabled         *bool `json:"enabled" binding:"required"`
@@ -39,6 +43,10 @@ func (a *API) setComputerUseEnabled(c *gin.Context) {
 
 // installComputerUse 一键 npm 全局安装 open-computer-use（用户显式点击）。
 func (a *API) installComputerUse(c *gin.Context) {
+	if isMarkedRemoteAccess(c.Request) || (a.externalAccess && IsRemoteAccess(c.Request)) {
+		respondError(c, domain.Forbidden("local_access_required", "请在本机安装 Computer Use"))
+		return
+	}
 	if !a.localComputerUse(c) {
 		return
 	}

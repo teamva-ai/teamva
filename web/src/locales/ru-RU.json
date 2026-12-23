@@ -17,7 +17,9 @@
     "darkMode": "Тёмная тема",
     "lightMode": "Светлая тема",
     "confirmDelete": "Удалить? Это действие нельзя отменить.",
-    "unsavedChanges": "Есть несохранённые изменения. Всё равно выйти?"
+    "unsavedChanges": "Есть несохранённые изменения. Всё равно выйти?",
+    "error": "Ошибка",
+    "empty": "Пусто"
   },
   "status": {
     "idle": "безделье",
@@ -125,7 +127,8 @@
     "recentActivity": "Последние обновления",
     "title": "Обзор",
     "noProjectNote": "Нет примечания к проекту",
-    "newIssue": "Новая задача"
+    "newIssue": "Новая задача",
+    "openTasks": "Открытые задачи"
   },
   "resources": {
     "notFound": "Ресурс не найден в этом проекте",
@@ -141,6 +144,8 @@
     "path": "Путь",
     "status": "статус",
     "updatedAt": "Обновлено",
+    "browse": "Обзор",
+    "operations": "Действия",
     "open": "Открыть",
     "openWith": "Каталог открытого кода",
     "openCodeDirectory": "Откройте каталог кода с помощью локального приложения",
@@ -532,7 +537,41 @@
     "computerUseInstalled": "open-computer-use {{version}} установлен",
     "computerUseInstallHint": "Если не установлено, установите выше; затем open-computer-use запросит доступ к «Универсальному доступу» и «Записи экрана».",
     "computerUseInstalling": "Установка…",
-    "computerUseNotInstalled": "open-computer-use не установлен"
+    "computerUseNotInstalled": "open-computer-use не установлен",
+    "approvalMode": "Подтверждение команд и инструментов",
+    "approvalModeHint": "Определяет, запрашивают ли агенты подтверждение перед командами и правками файлов",
+    "approvalFullAccess": "Полный доступ (по умолчанию)",
+    "approvalAutoEdits": "Автоправка файлов, подтверждение команд",
+    "approvalSupervised": "Под контролем (подтверждать правки и команды)",
+    "relayTab": "E2E-ретранслятор",
+    "relayTitle": "Сквозной шифрованный ретранслятор (удалённый доступ)",
+    "relayDesc": "Подключение к локальному Teamva через собственный слепой ретранслятор на Rust (relay/). Сквозное шифрование (X25519 + PSK + AES-256-GCM) расшифровывается только между клиентом и хостом.",
+    "relayStatusLabel": "Статус: ",
+    "relayStatusConnected": "Подключено",
+    "relayStatusReconnecting": "Переподключение…",
+    "relayStatusDisabled": "Отключено",
+    "relayEnableToggle": "Включить E2E-ретранслятор",
+    "relayUrl": "Публичный URL ретранслятора",
+    "relayUrlHint": "Поддерживаются wss://, ws://, https:// и http://",
+    "relayTunnelId": "ID туннеля",
+    "relayTunnelIdHint": "4–64 символа: буквы, цифры, - или _",
+    "relayHostToken": "Токен регистрации хоста (необязательно)",
+    "relayHostTokenHint": "Нужен только если ретранслятор запущен с --token; оставьте пустым для сохранения",
+    "relayPassphrase": "Парольная фраза E2E",
+    "relayPassphraseHint": "Не менее 8 символов; хранится локально (0600) и не отправляется на ретранслятор",
+    "relayKeepSecret": "Настроено; оставьте пустым для сохранения",
+    "relaySave": "Сохранить настройки ретранслятора",
+    "relaySavedEnabled": "Сохранено и E2E-туннель запущен",
+    "relaySavedDisabled": "E2E-ретранслятор отключён",
+    "relayClientCmdTitle": "Команда нативного локального прокси (защита от MITM с поддельным CA)",
+    "relayBrowserUrlTitle": "Прямой URL для браузера (требуется --web-dir на ретрансляторе)",
+    "relayCopy": "Копировать",
+    "relayCopied": "Скопировано",
+    "relayConnectTitle": "Подключение через E2E-ретранслятор",
+    "relayConnectDesc": "Устанавливает сквозной шифрованный WebCrypto-туннель (X25519 + PSK + AES-256-GCM) напрямую к локальному хосту Teamva.",
+    "relayConnectAction": "Подключиться и открыть рабочую область",
+    "relayConnecting": "Аутентификация…",
+    "relayMissingFields": "Укажите URL ретранслятора, ID туннеля и парольную фразу"
   },
   "logs": {
     "title": "Журналы",
@@ -556,6 +595,20 @@
   "audit": {
     "user": {
       "preferences_updated": "Обновленные пользовательские предпочтения"
+    },
+    "programming_tool": {
+      "executable_updated": "Обновлён путь к исполняемому файлу инструмента"
+    },
+    "relay": {
+      "updated": "Обновлены настройки E2E-ретранслятора"
+    },
+    "git": {
+      "committed": "Зафиксированы изменения Git",
+      "worktree_merged": "Изолированная ветка задачи объединена",
+      "pr_created": "Создан pull request"
+    },
+    "checkpoint": {
+      "rolled_back": "Выполнен откат к контрольной точке"
     }
   },
   "errors": {
@@ -644,10 +697,10 @@
     "disabled": "инвалид",
     "edit": "Редактировать",
     "deleteAgent": "Удалить агента",
-    "deleteConfirm": "Удалить агента \"{имя}\"?",
+    "deleteConfirm": "Удалить агента \"{{name}}\"?",
     "needComputerTitle": "Выберите компьютер",
-    "permissionProvider": "Следуйте за поставщиком",
-    "permissionModeHint": "Одобрения инструментов следуют нативной политике Codex / OpenCode: команды, разрешенные провайдером, запускаются напрямую, и задача запрашивается только тогда, когда провайдер делает.",
+    "permissionProvider": "Следует глобальному режиму подтверждения",
+    "permissionModeHint": "Codex, OpenCode и Antigravity следуют глобальному режиму подтверждения на верхней панели и в настройках; требующие проверки действия запрашивают разрешение в задаче.",
     "softwareLockedHint": "Нельзя изменить после создания; создайте нового Agent, чтобы сменить ПО.",
     "unsaved": "Несохранённые изменения"
   },
@@ -683,6 +736,8 @@
     "supportedList": "Поддерживаемые инструменты кодирования",
     "codexDesc": "Местный кодирующий агент OpenAI",
     "openCodeDesc": "Локальный агент программирования со встроенной средой OpenCode",
+    "antigravityDesc": "Локальный агент программирования Google DeepMind (Antigravity CLI)",
+    "piDesc": "Лёгкий терминальный агент программирования с открытым кодом (Pi CLI)",
     "columns": {
       "tool": "Кодирующий инструмент",
       "status": "Статус/соединение",
@@ -730,6 +785,20 @@
         "health": "Проверка состояния службы OpenCode",
         "authentication": "Проверка подключений Provider",
         "models": "Список доступных моделей"
+      },
+      "antigravity": {
+        "executable": "Поиск исполняемого файла Antigravity CLI",
+        "version": "Чтение версии Antigravity",
+        "server": "Проверка службы ACP Antigravity",
+        "authentication": "Проверка входа в Antigravity",
+        "models": "Список доступных моделей"
+      },
+      "pi": {
+        "executable": "Поиск исполняемого файла Pi",
+        "version": "Чтение версии Pi",
+        "server": "Проверка среды RPC Pi",
+        "authentication": "Проверка учётных данных провайдера",
+        "models": "Список доступных моделей"
       }
     },
     "runtimeTitle": "Среды инструментов программирования",
@@ -749,6 +818,9 @@
     "executableUnavailable": "Эта среда не поддерживает собственный путь к исполняемому файлу."
   },
   "issues": {
+    "waitingApproval": "Ожидает подтверждения",
+    "toolArgs": "Параметры",
+    "toolOutput": "Результат",
     "draftAttachmentsLimit": "Достигнут лимит изображений в черновиках. Удалите неотправленные изображения из других сессий и повторите попытку.",
     "noPendingApprovals": "Нет ожидающих подтверждения действий",
     "summaryMissing": "Agent не опубликовал общую сводку. Откройте сессию, чтобы проверить результат.",
@@ -761,11 +833,11 @@
     "titleField": "Название",
     "editTitle": "Изменить название задачи",
     "descriptionField": "Описание",
-    "createWorktree": "Подсказка для джитов",
-    "worktreeDesc": "При проверке агентам предлагается создать специальное дерево Git, прежде чем прикоснуться к репо и сообщить о своем пути в комментарии.",
-    "worktreeHint": "Проект имеет каталог кода Git; подсказка рабочего дерева доступна",
+    "createWorktree": "Использовать изолированную ветку Git (Worktree)",
+    "worktreeDesc": "Автоматически создаёт отдельный каталог Git worktree для этой задачи, чтобы параллельные изменения не конфликтовали, с возможностью слияния или создания PR.",
+    "worktreeHint": "Обнаружен Git-репозиторий — доступна изолированная ветка worktree",
     "worktreeDisabledHint": "Объедините по крайней мере один каталог кода Git, чтобы включить это",
-    "worktreeEnabled": "Подсказка Git Worktree включена",
+    "worktreeEnabled": "Изолированная ветка Git",
     "count": "{{count}} задачи",
     "listLabel": "Список задач",
     "noIssues": "Никаких задач пока нет",

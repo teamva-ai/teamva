@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -46,7 +48,8 @@ func (m *Manager) connect(ctx context.Context, scope, projectID, name string, ha
 		return v, ErrInvalid
 	}
 	// The OAuth worker owns its attempt; normal Connect cancels pending authorization.
-	if handler == nil {
+	callerSuppliedHandler := handler != nil
+	if !callerSuppliedHandler {
 		stopEntry(e)
 	} else {
 		e.generation++
@@ -72,6 +75,7 @@ func (m *Manager) connect(ctx context.Context, scope, projectID, name string, ha
 	stop := context.AfterFunc(life, initcancel)
 	defer stop()
 	var transport mcp.Transport
+	var sawUnauthorized atomic.Bool
 	if c["type"] == "local" {
 		args := c["command"].([]any)
 		argv := make([]string, len(args))
@@ -89,7 +93,7 @@ func (m *Manager) connect(ctx context.Context, scope, projectID, name string, ha
 		transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: 250 * time.Millisecond}
 	} else {
 		endpoint := c["url"].(string)
-		client := privateHTTPClient(c)
+		client := privateHTTPClient(c, &sawUnauthorized)
 		if handler == nil && tok != nil {
 			handler = &storedAuthHandler{source: tok.source(life, m, k, e)}
 		}
@@ -101,11 +105,13 @@ func (m *Manager) connect(ctx context.Context, scope, projectID, name string, ha
 		opts.ProtocolVersion = "2025-11-25"
 	}
 	session, err := client.Connect(initctx, transport, opts)
-	if err != nil && c["type"] == "remote" && c["protocol"] != "2026-07-28" && initctx.Err() == nil {
-		hc := privateHTTPClient(c)
+	if err != nil && !errors.Is(err, ErrAuth) && !sawUnauthorized.Load() && c["type"] == "remote" && c["protocol"] != "2026-07-28" && initctx.Err() == nil {
+		hc := privateHTTPClient(c, &sawUnauthorized)
 		if handler != nil {
 			if source, sourceErr := handler.TokenSource(life); sourceErr == nil && source != nil {
 				hc.Transport = &oauth2.Transport{Source: source, Base: hc.Transport}
+			} else if sourceErr != nil && errors.Is(sourceErr, ErrAuth) {
+				sawUnauthorized.Store(true)
 			}
 		}
 		session, err = client.Connect(initctx, &mcp.SSEClientTransport{Endpoint: c["url"].(string), HTTPClient: hc, MaxEventSize: 4 * 1024 * 1024}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
@@ -201,9 +207,13 @@ func (m *Manager) connect(ctx context.Context, scope, projectID, name string, ha
 			e.errorCode = "mcp_protocol_unsupported"
 			return m.viewLocked(e), ErrUnsupported
 		}
-		if c["type"] == "remote" && handler == nil && oauthEnabled(c) {
-			e.status = "needs_auth"
-			e.errorCode = "mcp_auth_required"
+		if c["type"] == "remote" && !callerSuppliedHandler && oauthEnabled(c) {
+			lowerErr := strings.ToLower(err.Error())
+			if errors.Is(err, ErrAuth) || sawUnauthorized.Load() || strings.Contains(lowerErr, "401") || strings.Contains(lowerErr, "unauthorized") {
+				e.status = "needs_auth"
+				e.errorCode = "mcp_auth_required"
+				return m.viewLocked(e), ErrAuth
+			}
 		}
 		return m.viewLocked(e), ErrConnection
 	}
@@ -258,9 +268,10 @@ func processEnvironment(c map[string]any) []string {
 }
 
 type headerTransport struct {
-	headers map[string]any
-	base    http.RoundTripper
-	origin  string
+	headers         map[string]any
+	base            http.RoundTripper
+	origin          string
+	sawUnauthorized *atomic.Bool
 }
 
 func (t *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -275,13 +286,17 @@ func (t *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		r.Header.Set(k, v.(string))
 	}
-	return t.base.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
+	if resp != nil && resp.StatusCode == http.StatusUnauthorized && t.sawUnauthorized != nil {
+		t.sawUnauthorized.Store(true)
+	}
+	return resp, err
 }
-func privateHTTPClient(c map[string]any) *http.Client {
+func privateHTTPClient(c map[string]any, sawUnauthorized *atomic.Bool) *http.Client {
 	endpoint, _ := c["url"].(string)
 	u, _ := url.Parse(endpoint)
 	headers, _ := c["headers"].(map[string]any)
-	return &http.Client{Transport: &headerTransport{headers: headers, base: http.DefaultTransport, origin: u.Scheme + "://" + u.Host}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: &headerTransport{headers: headers, base: http.DefaultTransport, origin: u.Scheme + "://" + u.Host, sawUnauthorized: sawUnauthorized}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 func oauthEnabled(c map[string]any) bool { return c["type"] == "remote" && c["oauth"] != false }
 

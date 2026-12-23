@@ -21,6 +21,8 @@ describe("application root", () => {
   });
 
   it("renders the authenticated console after restoring a session", async () => {
+    window.history.replaceState({}, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
     const empty = { items: [], next_cursor: null };
     const computer = {
       id: "cmp_test", name: "测试电脑", version: 1, user_id: "usr_test",
@@ -67,21 +69,26 @@ describe("application root", () => {
     render(Root);
 
     await waitFor(() => {
-      expect(screen.getAllByText(t("shell.workbench")).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(t("onboarding.navHome")).length).toBeGreaterThan(0);
     }, { timeout: 5_000 });
     const projectNavigation = screen.getAllByRole("navigation", { name: t("shell.projectNav") })[0];
-    const localNavigation = screen.getByRole("navigation", { name: t("shell.local") });
+    const localNavigation = screen.getByRole("navigation", { name: t("onboarding.navAiTeam") });
     expect(projectNavigation).toHaveTextContent(t("shell.issues"));
     expect(projectNavigation).not.toHaveTextContent(t("shell.agents"));
     expect(localNavigation).toHaveTextContent(t("shell.agents"));
     expect(localNavigation).toHaveTextContent(t("shell.skills"));
     expect(localNavigation.querySelector('a[href="/programming-tools"]')).toBeNull();
+    // Core workspace links are always visible; Project Setup links expand on click.
     expect(Array.from(projectNavigation.querySelectorAll("a"), (link) => link.getAttribute("href"))).toEqual([
-      "/workbench", "/issues", "/conversations", "/resources", "/memories", "/schedules", "/changes"
+      "/workbench", "/issues", "/conversations", "/changes"
+    ]);
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.navProjectConfig") }));
+    expect(Array.from(projectNavigation.querySelectorAll("a"), (link) => link.getAttribute("href"))).toEqual([
+      "/workbench", "/issues", "/conversations", "/changes", "/resources", "/memories", "/schedules"
     ]);
     const mobileNavigation = screen.getAllByRole("navigation", { name: t("shell.projectNav") })[1];
     expect(Array.from(mobileNavigation.querySelectorAll("a"), (link) => link.getAttribute("href"))).toEqual([
-      "/workbench", "/issues", "/conversations", "/resources", "/memories"
+      "/workbench", "/issues", "/conversations", "/changes", "/resources"
     ]);
   });
 

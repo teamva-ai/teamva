@@ -87,7 +87,7 @@ describe("first-run overlay", () => {
     mockFetch();
     render(Root);
     await waitFor(() => expect(window.location.pathname).toBe("/workbench"));
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
+    await screen.findByRole("heading", { name: t("onboarding.welcomeHeadline") });
     const dialog = screen.getByRole("dialog", { name: t("onboarding.title") });
     expect(dialog).toBeInTheDocument();
     expect(document.querySelector("[data-console-background]")?.closest("[inert]")).not.toBeNull();
@@ -133,27 +133,35 @@ describe("first-run overlay", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     mockFetch();
     render(Root);
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.next") }));
-    await screen.findByRole("heading", { name: t("onboarding.meetLumi") });
+    await screen.findByRole("heading", { name: t("onboarding.welcomeHeadline") });
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.startSetup") }));
+    await screen.findByRole("heading", { name: t("onboarding.modelHeading") });
     queryClient.setQueryData(["onboarding"], { needed: false, dismissed: false });
     await waitFor(() => expect(queryClient.getQueryData(["onboarding"])).toMatchObject({ needed: false }));
-    expect(screen.getByRole("heading", { name: t("onboarding.meetLumi") })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: t("onboarding.modelHeading") })).toBeInTheDocument();
     expect(document.querySelector("[data-console-background]")?.closest("[inert]")).not.toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipAll") }));
+    // Explicit two-step skip confirmation on Step 2, then skip Step 3 to finish.
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipModelLink") }));
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipModelConfirmBtn") }));
+    await screen.findByRole("heading", { name: t("onboarding.workspaceHeading") });
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.workspaceSkipBtn") }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
-  it("survives late server locale hydration and releases the background after an explicit skip", async () => {
+  it("survives late server locale hydration and releases the background after explicit skip confirmation", async () => {
     applyLocale("zh-CN");
     mockFetch();
     render(Root);
     // Resolve the accessible name on every retry: the persisted locale can
     // arrive after both lazy chunks, rather than capturing yesterday's locale.
     await waitFor(() => expect(screen.getByRole("dialog", { name: t("onboarding.title") })).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByRole("button", { name: t("onboarding.skipAll") })).toBeInTheDocument());
-    const skip = screen.getByRole("button", { name: t("onboarding.skipAll") });
-    await fireEvent.click(skip);
+    await waitFor(() => expect(screen.getByRole("button", { name: t("onboarding.startSetup") })).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.startSetup") }));
+    await waitFor(() => expect(screen.getByRole("button", { name: t("onboarding.skipModelLink") })).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipModelLink") }));
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipModelConfirmBtn") }));
+    await waitFor(() => expect(screen.getByRole("button", { name: t("onboarding.workspaceSkipBtn") })).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.workspaceSkipBtn") }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(document.querySelector("[data-console-background]")?.closest("[inert]")).toBeNull();
   });
@@ -168,6 +176,6 @@ describe("first-run overlay", () => {
     document.dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(true);
     release();
-    await waitFor(() => expect(screen.getByRole("heading", { name: t("onboarding.stepCli") })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { name: t("onboarding.welcomeHeadline") })).toHaveFocus());
   });
 });

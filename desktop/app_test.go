@@ -77,9 +77,25 @@ func TestApplicationMenuIncludesNativeAndDesktopActions(t *testing.T) {
 		t.Fatalf("view menu=%+v", viewMenu)
 	}
 	helpMenu := applicationMenu.Items[5]
-	if helpMenu.Label != "帮助" || helpMenu.SubMenu == nil || len(helpMenu.SubMenu.Items) != 3 ||
-		helpMenu.SubMenu.Items[0].Label != "检查更新…" {
+	if helpMenu.Label != "帮助" || helpMenu.SubMenu == nil {
 		t.Fatalf("help menu=%+v", helpMenu)
+	}
+	if len(helpMenu.SubMenu.Items) != 3 ||
+		helpMenu.SubMenu.Items[0].Label != "检查更新…" ||
+		helpMenu.SubMenu.Items[1].Label != "Teamva 网站" ||
+		helpMenu.SubMenu.Items[2].Label != "版本信息" {
+		t.Fatalf("help menu=%+v", helpMenu.SubMenu.Items)
+	}
+}
+
+func TestDesktopAppCloseSetsClosedFlag(t *testing.T) {
+	app := newDesktopApp(nil, "1.2.3")
+	app.close()
+	app.mu.RLock()
+	closed := app.closed
+	app.mu.RUnlock()
+	if !closed {
+		t.Fatal("expected app.closed to be true after close()")
 	}
 }
 

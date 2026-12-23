@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"sort"
 
+	"github.com/teamva-ai/teamva/node/internal/localstore"
 	adapter "github.com/teamva-ai/teamva/node/provider"
 	"github.com/teamva-ai/teamva/node/provider/catalog"
 	nodeprotocol "github.com/teamva-ai/teamva/protocol/node"
@@ -69,6 +71,11 @@ func (c compactionTracker) settle(ctx context.Context, terminal adapter.Event, a
 			payload["message"] = message
 		}
 		if err := appendEvent(ctx, adapter.Event{Type: "context.compaction", Payload: payload}); err != nil {
+			if errors.Is(err, localstore.ErrEventOutboxFull) {
+				for k := range c {
+					delete(c, k)
+				}
+			}
 			return err
 		}
 		delete(c, id)

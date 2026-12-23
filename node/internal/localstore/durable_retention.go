@@ -250,6 +250,10 @@ func trimOldestDurableRows(
 			}
 			items = append(items, item)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
@@ -556,6 +560,10 @@ func pruneInboxBoundary(ctx context.Context, tx *sql.Tx, maxCount int, maxBytes 
 			cursorTime, cursorID = timestamp, id
 			hasCursor = true
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		if err := rows.Close(); err != nil {
 			return err
 		}
@@ -612,6 +620,10 @@ func pruneNativeSessionBoundary(ctx context.Context, tx *sql.Tx, maxCount int, m
 			bytes += size
 			cursorTime, cursorID = timestamp, id
 			hasCursor = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		if err := rows.Close(); err != nil {
 			return err
@@ -672,6 +684,10 @@ func pruneConversationSessionBoundary(ctx context.Context, tx *sql.Tx, maxCount 
 			bytes += size
 			cursorTime, cursorID, cursorProvider = timestamp, id, provider
 			hasCursor = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		if err := rows.Close(); err != nil {
 			return err

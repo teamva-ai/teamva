@@ -2,6 +2,7 @@
   import { localeInfo, t } from "../lib/i18n.svelte";
   import { defaultScheduleConfig, fromZonedLocal, toZonedLocal, validTimezone, type ScheduleConfig } from "../lib/scheduleConfig";
   import Input from "./Input.svelte";
+  import ModelPicker from "./ModelPicker.svelte";
   import Select from "./Select.svelte";
   import DatePicker from "./DatePicker.svelte";
   import Button from "./Button.svelte";
@@ -13,19 +14,57 @@
   let expressions = $state<Partial<Record<ScheduleConfig["kind"], string>>>({});
   let zoneDraft = $state(value.timezone);
   let invalidWall = $state("");
+  let onceTouched = $state(false);
   $effect(() => { zoneDraft = value.timezone; });
   const weekdays = [1, 2, 3, 4, 5, 6, 0];
   const supportedZones = (() => {
     try { return Intl.supportedValuesOf?.("timeZone") ?? []; } catch { return []; }
   })();
-  const zones = $derived([...new Set(["UTC", ...supportedZones, value.timezone])]);
-  const presets = ["0 * * * *", "0 9 * * *", "0 9 * * 1-5", "0 9 1 * *"];
+  const zones = $derived([
+    ...new Set(["UTC", ...supportedZones, ...(validTimezone(value.timezone) ? [value.timezone] : [])])
+  ]);
+  const presets = $derived([
+    { expr: "0 * * * *", label: t("schedules.presetHourly") },
+    { expr: "0 9 * * *", label: t("schedules.presetDaily") },
+    { expr: "0 9 * * 1-5", label: t("schedules.presetWeekdays") },
+    { expr: "0 9 1 * *", label: t("schedules.presetMonthly") }
+  ]);
+  const showOnceError = $derived(value.kind === "once" && !value.expression && (onceTouched || Boolean(invalidWall)));
   const dayLabel = (day: number) => new Intl.DateTimeFormat(localeInfo.value, { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, 7 + day)));
+
+  function nextUnusedTime(times: string[]): string {
+    const existing = new Set(times);
+    const last = times[times.length - 1] ?? "08:00";
+    const match = /^(\d{2}):(\d{2})$/.exec(last);
+    const baseHour = match ? Number(match[1]) : 9;
+    const baseMin = match ? match[2] : "00";
+    for (let offset = 1; offset <= 24; offset++) {
+      const candidate = `${String((baseHour + offset) % 24).padStart(2, "0")}:${baseMin}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+    return "09:00";
+  }
+
+  function applyOnceOffsetHours(hours: number) {
+    const target = new Date(Date.now() + hours * 3_600_000);
+    target.setSeconds(0, 0);
+    invalidWall = "";
+    onceTouched = true;
+    value = { ...value, expression: target.toISOString() };
+  }
+
+  function applyOnceTomorrowMorning() {
+    const tomorrow = new Date(Date.now() + 86_400_000);
+    const zonedDate = toZonedLocal(tomorrow.toISOString(), value.timezone).slice(0, 10);
+    if (!zonedDate) return;
+    setWall(`${zonedDate}T09:00`);
+  }
 
   function setKind(kind: ScheduleConfig["kind"]) {
     expressions[value.kind] = value.expression;
     value = { ...value, kind, expression: expressions[kind] ?? "" };
     invalidWall = "";
+    onceTouched = false;
   }
   function setTime(index: number, time: string) {
     value = { ...value, times: value.times.map((item, i) => i === index ? time : item) };
@@ -34,6 +73,7 @@
     value = { ...value, weekdays: checked ? [...new Set([...value.weekdays, day])] : value.weekdays.filter((item) => item !== day) };
   }
   function setWall(wall: string) {
+    onceTouched = true;
     const expression = fromZonedLocal(wall, value.timezone);
     invalidWall = expression ? "" : wall;
     value = { ...value, expression };
@@ -72,7 +112,7 @@
         </div>
       {/each}
       </div>
-      <div><Button disabled={value.times.length >= 64} onclick={() => { value = { ...value, times: [...value.times, "09:00"] }; }}>{t("scheduleEditor.addTime")}</Button></div>
+      <div><Button disabled={value.times.length >= 64} onclick={() => { value = { ...value, times: [...value.times, nextUnusedTime(value.times)] }; }}>{t("scheduleEditor.addTime")}</Button></div>
     </fieldset>
   {/if}
 
@@ -88,21 +128,43 @@
     </fieldset>
   {:else if value.kind === "once"}
     <Field label={t("scheduleEditor.dateTime")}>
-      <DatePicker type="datetime-local" step="any" required aria-invalid={!value.expression || undefined} aria-describedby={!value.expression ? `${id}-date-error` : undefined} bind:value={() => invalidWall || toZonedLocal(value.expression, value.timezone), setWall} />
-      {#if !value.expression}<small id={`${id}-date-error`} class="text-xs text-danger">{t("scheduleEditor.invalidDate")}</small>{/if}
+      <DatePicker
+        type="datetime-local"
+        step="any"
+        required
+        aria-invalid={showOnceError || undefined}
+        aria-describedby={showOnceError ? `${id}-date-error` : undefined}
+        onblur={() => { onceTouched = true; }}
+        bind:value={() => invalidWall || toZonedLocal(value.expression, value.timezone), setWall}
+      />
+      <div class="flex flex-wrap gap-2">
+        <Button controlSize="sm" type="button" onclick={() => applyOnceOffsetHours(1)}>+1h</Button>
+        <Button controlSize="sm" type="button" onclick={applyOnceTomorrowMorning}>Tomorrow 09:00</Button>
+      </div>
+      {#if showOnceError}<small id={`${id}-date-error`} class="text-xs text-danger">{t("scheduleEditor.invalidDate")}</small>{/if}
     </Field>
   {:else if value.kind === "cron"}
     <Field label={t("schedules.cronExpression")}>
       <Input bind:value={value.expression} required spellcheck="false" placeholder="0 9 * * *" />
       <div class="flex flex-wrap gap-2" role="group" aria-label={t("scheduleEditor.cronPreset")}>
-        {#each presets as preset}<Button controlSize="sm" onclick={() => { value = { ...value, expression: preset }; }}>{preset}</Button>{/each}
+        {#each presets as preset (preset.expr)}
+          <Button controlSize="sm" type="button" title={preset.expr} onclick={() => { value = { ...value, expression: preset.expr }; }}>{preset.label}</Button>
+        {/each}
       </div>
     </Field>
   {/if}
 
   <Field label={t("schedules.timezone")} hint={t("scheduleEditor.timezoneHint", { timezone: value.timezone })}>
-    <Input bind:value={zoneDraft} oninput={(event) => { zoneDraft = event.currentTarget.value; setZone(); }} onchange={(event) => { zoneDraft = event.currentTarget.value; setZone(); }} list={`${id}-zones`} required spellcheck="false" aria-invalid={!validTimezone(zoneDraft) || undefined} />
-    <datalist id={`${id}-zones`}>{#each zones as timezone}<option value={timezone}></option>{/each}</datalist>
+    <ModelPicker
+      models={zones}
+      label={t("schedules.timezone")}
+      bind:value={zoneDraft}
+      {disabled}
+      required
+      ariaInvalid={!validTimezone(zoneDraft)}
+      oninput={(next) => { zoneDraft = next; setZone(); }}
+      oncommit={(next) => { zoneDraft = next; setZone(); }}
+    />
   </Field>
   {#if value.kind === "daily"}
     <p class="text-xs text-muted">{t("scheduleEditor.summaryDaily", { times: value.times.join(", "), timezone: value.timezone })}</p>

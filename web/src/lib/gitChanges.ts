@@ -58,11 +58,22 @@ export interface GitRepositorySummary {
   warnings: GitRepositoryWarning[];
 }
 
+export interface GitActiveIssueWorktree {
+  issue_id: string;
+  issue_title: string;
+  issue_status: string;
+  branch: string;
+  base_branch?: string;
+  dirty_count: number;
+  ahead_count: number;
+}
+
 export interface GitRepositoriesSnapshot {
   snapshot_id: string;
   repositories: GitRepositorySummary[];
   truncated: boolean;
   warnings: GitRepositoryWarning[];
+  active_worktrees?: GitActiveIssueWorktree[];
 }
 
 type WireGitRepositorySummary = Omit<GitRepositorySummary, "resource_ids" | "warnings"> & {
@@ -295,8 +306,10 @@ export function emptyGitRepositoryLoadState(): GitRepositoryLoadState {
   };
 }
 
-export function gitRepositoriesQueryKey(projectId: string) {
-  return ["git", "repositories", projectId] as const;
+export function gitRepositoriesQueryKey(projectId: string, issueId?: string) {
+  return issueId
+    ? (["git", "repositories", projectId, issueId] as const)
+    : (["git", "repositories", projectId] as const);
 }
 
 interface GitRepositorySnapshotFlight {
@@ -316,11 +329,12 @@ interface GitRepositoryProjectCoordinator {
 
 const gitRepositoryCoordinators = new Map<string, GitRepositoryProjectCoordinator>();
 
-function repositoryCoordinator(projectId: string): GitRepositoryProjectCoordinator {
-  let coordinator = gitRepositoryCoordinators.get(projectId);
+function repositoryCoordinator(projectId: string, issueId?: string): GitRepositoryProjectCoordinator {
+  const key = issueId ? `${projectId}\u0000${issueId}` : projectId;
+  let coordinator = gitRepositoryCoordinators.get(key);
   if (!coordinator) {
     coordinator = { nextSequence: 0, publishedSequence: 0 };
-    gitRepositoryCoordinators.set(projectId, coordinator);
+    gitRepositoryCoordinators.set(key, coordinator);
   }
   return coordinator;
 }
@@ -380,9 +394,14 @@ async function followRepositorySnapshotFlight(
 async function fetchGitRepositoriesRaw(
   projectId: string,
   refresh: boolean,
-  signal: AbortSignal
+  signal: AbortSignal,
+  issueId?: string
 ): Promise<GitRepositoriesSnapshot> {
-  const query = refresh ? "?refresh=true" : "";
+  const params = new URLSearchParams();
+  if (refresh) params.set("refresh", "true");
+  if (issueId) params.set("issue_id", issueId);
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : "";
   const snapshot = await api<WireGitRepositoriesSnapshot>(
     `/projects/${encodeURIComponent(projectId)}/git/repositories${query}`,
     { signal }
@@ -394,14 +413,16 @@ async function fetchGitRepositoriesRaw(
       resource_ids: repository.resource_ids ?? [],
       warnings: repository.warnings ?? []
     })),
-    warnings: snapshot.warnings ?? []
+    warnings: snapshot.warnings ?? [],
+    active_worktrees: snapshot.active_worktrees ?? []
   };
 }
 
 function startRepositorySnapshotFlight(
   projectId: string,
   coordinator: GitRepositoryProjectCoordinator,
-  refresh: boolean
+  refresh: boolean,
+  issueId?: string
 ): GitRepositorySnapshotFlight {
   const previous = coordinator.flight;
   const controller = new AbortController();
@@ -410,7 +431,7 @@ function startRepositorySnapshotFlight(
   const promise = (async () => {
     try {
       const snapshot = await awaitRepositorySnapshot(
-        fetchGitRepositoriesRaw(projectId, refresh, controller.signal),
+        fetchGitRepositoriesRaw(projectId, refresh, controller.signal, issueId),
         controller.signal
       );
       if (controller.signal.aborted) throw repositoryAbortError();
@@ -420,7 +441,7 @@ function startRepositorySnapshotFlight(
       }
       coordinator.publishedSequence = sequence;
       coordinator.published = snapshot;
-      queryClient.setQueryData(gitRepositoriesQueryKey(projectId), snapshot);
+      queryClient.setQueryData(gitRepositoriesQueryKey(projectId, issueId), snapshot);
       return snapshot;
     } catch (error) {
       if (controller.signal.aborted && !isRepositoryAbortError(error)) {
@@ -444,8 +465,12 @@ function startRepositorySnapshotFlight(
  * full module lifetime so route transitions cannot reopen a stale authority. */
 export function resetGitRepositoryCoordinator(projectId?: string) {
   if (projectId) {
-    gitRepositoryCoordinators.get(projectId)?.flight?.controller.abort();
-    gitRepositoryCoordinators.delete(projectId);
+    for (const [key, coord] of gitRepositoryCoordinators.entries()) {
+      if (key === projectId || key.startsWith(`${projectId}\u0000`)) {
+        coord.flight?.controller.abort();
+        gitRepositoryCoordinators.delete(key);
+      }
+    }
     return;
   }
   for (const coordinator of gitRepositoryCoordinators.values()) {
@@ -460,10 +485,12 @@ export interface GitChangesRequest {
   limit?: number;
   prefix?: string;
   expandUntracked?: boolean;
+  issueId?: string;
 }
 
 export function gitDiffQueryKey(options: {
   projectId: string;
+  issueId?: string;
   snapshotId: string;
   repositoryId: string;
   repositoryGeneration: number;
@@ -474,7 +501,7 @@ export function gitDiffQueryKey(options: {
   allowLarge: boolean;
 }) {
   return [
-    "git", "diff", options.projectId, options.repositoryId, options.changeId,
+    "git", "diff", options.projectId, options.issueId ?? "", options.repositoryId, options.changeId,
     options.area ?? "", options.pathToken ?? "", options.snapshotId,
     options.repositoryGeneration, options.context, options.allowLarge
   ] as const;
@@ -482,13 +509,13 @@ export function gitDiffQueryKey(options: {
 
 export async function fetchGitRepositories(
   projectId: string,
-  options: { refresh?: boolean; signal?: AbortSignal } = {}
+  options: { refresh?: boolean; signal?: AbortSignal; issueId?: string } = {}
 ): Promise<GitRepositoriesSnapshot> {
   if (options.signal?.aborted) throw repositoryAbortError();
-  const coordinator = repositoryCoordinator(projectId);
+  const coordinator = repositoryCoordinator(projectId, options.issueId);
   let flight = coordinator.flight;
   if (!flight || (Boolean(options.refresh) && !flight.refresh)) {
-    flight = startRepositorySnapshotFlight(projectId, coordinator, Boolean(options.refresh));
+    flight = startRepositorySnapshotFlight(projectId, coordinator, Boolean(options.refresh), options.issueId);
   }
   return followRepositorySnapshotFlight(coordinator, flight, options.signal);
 }
@@ -506,6 +533,7 @@ export async function fetchGitChanges(
     prefix: request.prefix ?? "",
     expand_untracked: String(request.expandUntracked ?? false)
   });
+  if (request.issueId) query.set("issue_id", request.issueId);
   return observeGitRead(async () => {
     const page = await api<WireGitChangesPage>(
       `/projects/${encodeURIComponent(projectId)}/git/repositories/${encodeURIComponent(repositoryId)}/changes?${query}`,
@@ -525,12 +553,14 @@ export function fetchGitDiff(options: {
   changeId: string;
   context?: number;
   allowLarge?: boolean;
+  issueId?: string;
   signal?: AbortSignal;
 }): Promise<GitDiffResponse> {
   const query = new URLSearchParams({
     context: String(options.context ?? 3),
     allow_large: String(options.allowLarge ?? false)
   });
+  if (options.issueId) query.set("issue_id", options.issueId);
   return observeGitRead(() => api<GitDiffResponse>(
     `/projects/${encodeURIComponent(options.projectId)}/git/repositories/${encodeURIComponent(options.repositoryId)}/changes/${encodeURIComponent(options.changeId)}/diff?${query}`,
     { signal: options.signal }

@@ -1,13 +1,14 @@
 <script lang="ts">
   import brandIcon from "../../../assets/brand/icon.png";
   import { Button, Checkbox, Field, Input } from "../ui";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole } from "lucide-svelte";
   import { api, APIError } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
   import { remoteReturnPath } from "../lib/remoteAuth.svelte";
 
   let password = $state("");
+  let passwordEl = $state<HTMLInputElement>();
   let visible = $state(false);
   let busy = $state(false);
   let error = $state("");
@@ -18,6 +19,7 @@
   }
 
   onMount(() => {
+    passwordEl?.focus();
     const controller = new AbortController();
     // A bookmarked login URL should also honor this browser's existing trust.
     void api<void>("/auth/remote-session", { signal: controller.signal }).then(() => {
@@ -31,17 +33,24 @@
     if (busy || !password) return;
     busy = true;
     error = "";
+    let failed = false;
     try {
       await api<void>("/auth/remote-session", { method: "POST", body: { password, trust_device: trustDevice } });
       password = "";
       // Reload within this origin, clearing any prior workbench query caches.
       continueToWorkbench();
     } catch (cause) {
+      failed = true;
       error = cause instanceof APIError && cause.code === "remote_password_invalid"
         ? t("remoteLogin.invalid")
         : cause instanceof APIError && cause.status === 429 ? t("remoteLogin.limited") : t("remoteLogin.failed");
     } finally {
       busy = false;
+    }
+    if (failed) {
+      await tick();
+      passwordEl?.focus();
+      passwordEl?.select();
     }
   }
 </script>
@@ -59,8 +68,28 @@
     <form class="grid gap-4" onsubmit={login}>
       <Field id="remote-password" label={t("remoteLogin.password")}>
         <div class="flex items-center gap-2">
-          <Input id="remote-password" name="password" type={visible ? "text" : "password"} bind:value={password} autocomplete="current-password" required maxlength={72} disabled={busy} class="min-w-0 flex-1" />
-          <Button type="button" icon controlSize="md" aria-label={visible ? t("settings.networkAccessHide") : t("settings.networkAccessShow")} onclick={() => (visible = !visible)}>
+          <Input
+            id="remote-password"
+            name="password"
+            type={visible ? "text" : "password"}
+            bind:value={password}
+            bind:ref={passwordEl}
+            oninput={() => { if (error) error = ""; }}
+            autocomplete="current-password"
+            required
+            maxlength={72}
+            disabled={busy}
+            class="min-w-0 flex-1"
+          />
+          <Button
+            type="button"
+            icon
+            controlSize="md"
+            aria-label={visible ? t("settings.networkAccessHide") : t("settings.networkAccessShow")}
+            title={visible ? t("settings.networkAccessHide") : t("settings.networkAccessShow")}
+            aria-pressed={visible}
+            onclick={() => (visible = !visible)}
+          >
             {#if visible}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
           </Button>
         </div>

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Teamva E2E Relay</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+    body { max-width: 640px; margin: 40px auto; padding: 0 20px; line-height: 1.55; }
+    .card { border: 1px solid #8884; border-radius: 12px; padding: 20px; margin: 16px 0; }
+    label { display: block; font-size: 13px; margin-top: 12px; font-weight: 600; }
+    input { width: 100%; box-sizing: border-box; padding: 9px 11px; margin-top: 4px; border-radius: 8px; border: 1px solid #8886; font-size: 14px; }
+    button { margin-top: 16px; padding: 10px 18px; border-radius: 8px; border: 0; background: #52763a; color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    pre { background: #8882; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+    .ok { color: #2e7d32; font-weight: 600; }
+    .err { color: #c62828; font-weight: 600; }
+    .hint { font-size: 12px; opacity: .8; }
+  </style>
+</head>
+<body>
+  <h1>Teamva E2E Encrypted Relay</h1>
+  <p class="hint">
+    End-to-end encryption (X25519 + PSK + HKDF-SHA256 + AES-256-GCM) runs locally in browser WebCrypto; the relay server only forwards ciphertext.
+    To defend against active MITM tampering of web scripts by a hostile root CA, save this page offline or use the native <code>teamva-relay client</code> proxy.
+  </p>
+
+  <div class="card">
+    <label>Relay URL (leave blank to use current origin)</label>
+    <input id="relayUrl" placeholder="wss://relay.example.com:8443" />
+    <label>Tunnel ID</label>
+    <input id="tunnelId" placeholder="my-home-teamva" />
+    <label>E2E Pairing Passphrase (never sent to the relay)</label>
+    <input id="passphrase" type="password" placeholder="Enter the pairing passphrase configured on your host" />
+    <button id="connectBtn">Establish E2E Tunnel &amp; Verify Host</button>
+    <p id="status"></p>
+    <pre id="output" hidden></pre>
+  </div>
+
+  <script type="module">
+    const te = new TextEncoder();
+    const td = new TextDecoder();
+    const b64e = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+    const b64d = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
+    const concat = (...arrs) => {
+      const len = arrs.reduce((n, a) => n + a.length, 0);
+      const out = new Uint8Array(len);
+      let off = 0;
+      for (const a of arrs) { out.set(a, off); off += a.length; }
+      return out;
+    };
+    const u64be = (n) => {
+      const b = new Uint8Array(8);
+      new DataView(b.buffer).setBigUint64(0, BigInt(n), false);
+      return b;
+    };
+
+    async function sha256(data) {
+      return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+    }
+    async function hmac256(keyBytes, data) {
+      const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return new Uint8Array(await crypto.subtle.sign("HMAC", key, data));
+    }
+    async function hkdf64(ikm, salt, info) {
+      const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, base, 512);
+      const bytes = new Uint8Array(bits);
+      return [bytes.slice(0, 32), bytes.slice(32, 64)];
+    }
+    function eq(a, b) {
+      if (a.length !== b.length) return false;
+      let d = 0;
+      for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i];
+      return d === 0;
+    }
+
+    async function derivePSK(tunnelId, passphrase) {
+      const baseKey = await crypto.subtle.importKey(
+        "raw",
+        te.encode(passphrase),
+        "PBKDF2",
+        false,
+        ["deriveBits"]
+      );
+      const salt = te.encode(`teamva-e2e-v1-psk:${tunnelId}`);
+      const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt, iterations: 100_000 },
+        baseKey,
+        256
+      );
+      return new Uint8Array(bits);
+    }
+
+    async function connectE2E(relayUrl, tunnelId, passphrase) {
+      const base = (relayUrl || location.origin).replace(/\/$/, "");
+      const wsUrl = base.replace(/^https:/, "wss:").replace(/^http:/, "ws:") + "/ws/client?tunnel=" + encodeURIComponent(tunnelId);
+      const psk = await derivePSK(tunnelId, passphrase);
+      const kp = await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+      const cPub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+      const cNonce = crypto.getRandomValues(new Uint8Array(16));
+      const cProof = await hmac256(psk, concat(te.encode("c2h"), te.encode(tunnelId), cPub, cNonce));
+
+      const ws = new WebSocket(wsUrl);
+      let clientId = "";
+      let txKey, rxKey, txSeq = 0, rxSeq = 0;
+      const pending = new Map();
+
+      return await new Promise((resolve, reject) => {
+        ws.onerror = () => reject(new Error("Failed to connect to relay WebSocket"));
+        ws.onmessage = async (ev) => {
+          const env = JSON.parse(ev.data);
+          if (env.type === "hello") {
+            clientId = env.client_id;
+            ws.send(JSON.stringify({
+              type: "handshake_c2h",
+              client_id: clientId,
+              payload: JSON.stringify({ c_pub: b64e(cPub), c_nonce: b64e(cNonce), c_proof: b64e(cProof) })
+            }));
+          } else if (env.type === "error") {
+            ws.close();
+            reject(new Error("Host rejected handshake: " + env.payload));
+          } else if (env.type === "handshake_h2c") {
+            const h2c = JSON.parse(env.payload);
+            const hPub = b64d(h2c.h_pub);
+            const hNonce = b64d(h2c.h_nonce);
+            const hProof = b64d(h2c.h_proof);
+            const transcript = await sha256(concat(te.encode("teamva-e2e-v1"), te.encode(tunnelId), cPub, cNonce, hPub, hNonce));
+            const expected = await hmac256(psk, concat(te.encode("h2c"), transcript));
+            if (!eq(expected, hProof)) {
+              ws.close();
+              reject(new Error("Host authentication failed: wrong passphrase or MITM detected"));
+              return;
+            }
+            const peerKey = await crypto.subtle.importKey("raw", hPub, { name: "X25519" }, false, []);
+            const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "X25519", public: peerKey }, kp.privateKey, 256));
+            const [kC2H, kH2C] = await hkdf64(concat(shared, psk), transcript, te.encode("teamva-e2e-v1-keys"));
+            txKey = await crypto.subtle.importKey("raw", kC2H, "AES-GCM", false, ["encrypt"]);
+            rxKey = await crypto.subtle.importKey("raw", kH2C, "AES-GCM", false, ["decrypt"]);
+            resolve({
+              clientId,
+              async request(method, path) {
+                const id = "r_" + (++txSeq);
+                const plain = te.encode(JSON.stringify({ op: "http_req", id, method, path, headers: {}, body_b64: "" }));
+                const seq = txSeq;
+                const nonce = concat(te.encode("C2H\0"), u64be(seq));
+                const aad = te.encode(`${tunnelId}:${clientId}:${seq}`);
+                const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, txKey, plain));
+                ws.send(JSON.stringify({ type: "cipher", client_id: clientId, payload: b64e(concat(u64be(seq), ct)) }));
+                return await new Promise((res, rej) => pending.set(id, { res, rej }));
+              }
+            });
+          } else if (env.type === "cipher") {
+            const raw = b64d(env.payload);
+            const seq = Number(new DataView(raw.buffer, raw.byteOffset, 8).getBigUint64(0, false));
+            if (seq <= rxSeq) throw new Error("Replayed frame detected");
+            const nonce = concat(te.encode("H2C\0"), u64be(seq));
+            const aad = te.encode(`${tunnelId}:${clientId}:${seq}`);
+            const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, rxKey, raw.slice(8));
+            rxSeq = seq;
+            const msg = JSON.parse(td.decode(pt));
+            const slot = pending.get(msg.id);
+            if (slot) { pending.delete(msg.id); slot.res(msg); }
+          }
+        };
+      });
+    }
+
+    const btn = document.getElementById("connectBtn");
+    const status = document.getElementById("status");
+    const output = document.getElementById("output");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      status.className = "";
+      status.textContent = "Performing X25519 + PSK mutual authentication handshake…";
+      output.hidden = true;
+      try {
+        const tunnel = await connectE2E(
+          document.getElementById("relayUrl").value.trim(),
+          document.getElementById("tunnelId").value.trim(),
+          document.getElementById("passphrase").value
+        );
+        const res = await tunnel.request("GET", "/v1/health");
+        status.className = "ok";
+        status.textContent = `E2E encrypted tunnel established (client_id=${tunnel.clientId}); host identity verified.`;
+        output.hidden = false;
+        output.textContent = `HTTP ${res.status}\n` + td.decode(b64d(res.body_b64 || ""));
+      } catch (e) {
+        status.className = "err";
+        status.textContent = String(e.message || e);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+{
+  "api_version": 1,
+  "id": "antigravity",
+  "display_name": "Antigravity (agy)",
+  "command": "agy",
+  "description": "Google Antigravity CLI via Agent Client Protocol (agy acp)",
+  "install_hint": "Install Google Antigravity CLI (agy) and ensure it is on PATH",
+  "login_hint": "agy acp --login",
+  "docs_url": "https://antigravity.google",
+  "features": [
+    "streaming",
+    "resume",
+    "interrupt",
+    "approval",
+    "images",
+    "read_only",
+    "skills",
+    "mcp_tools"
+  ],
+  "diagnostic_steps": [
+    {
+      "id": "executable",
+      "label": "CLI executable"
+    },
+    {
+      "id": "version",
+      "label": "CLI version"
+    },
+    {
+      "id": "server",
+      "label": "ACP server"
+    },
+    {
+      "id": "authentication",
+      "label": "Authentication"
+    },
+    {
+      "id": "models",
+      "label": "Models"
+    }
+  ]
+}

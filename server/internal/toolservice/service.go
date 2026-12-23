@@ -20,7 +20,7 @@ import (
 // this service so authorization and response redaction cannot drift.
 type Repository interface {
 	GetRun(context.Context, string, string) (domain.Run, error)
-	ExecuteWorkReadTool(context.Context, string, string, map[string]any) (map[string]any, error)
+	ExecuteWorkReadTool(context.Context, string, string, map[string]any, ...string) (map[string]any, error)
 	GetRunScope(context.Context, string) (store.RunScope, error)
 	GetIssue(context.Context, string, string) (domain.Issue, error)
 	ListIssuePromptComments(context.Context, string, string) ([]domain.IssueComment, bool, error)
@@ -140,8 +140,21 @@ func (s *Service) execute(
 		if err != nil || !run.ReadOnly || run.Purpose != "work_assistant" || domain.IsRunTerminal(run.Status) {
 			return fail("read_only_tool", "只读助手运行作用域无效")
 		}
-		data, err := s.repository.ExecuteWorkReadTool(ctx, scope.UserID, request.Tool, request.Payload)
+		if scope.AssistantScope != "" {
+			if err := store.ValidateAssistantToolScope(scope.AssistantScope, request.Tool); err != nil {
+				var domainErr *domain.Error
+				if errors.As(err, &domainErr) {
+					return fail(domainErr.Code, domainErr.Message)
+				}
+				return fail("assistant_scope_forbidden", "助手会话不允许调用该工具")
+			}
+		}
+		data, err := s.repository.ExecuteWorkReadTool(ctx, scope.UserID, request.Tool, request.Payload, scope.AssistantSessionID)
 		if err != nil {
+			var domainErr *domain.Error
+			if errors.As(err, &domainErr) {
+				return fail(domainErr.Code, domainErr.Message)
+			}
 			return fail("work_query_failed", "工作历史查询失败或工具不被允许")
 		}
 		return Execution{Result: nodeprotocol.NodeRequestResult{RequestID: request.RequestID, OK: true, Data: data}}
@@ -204,14 +217,21 @@ func (s *Service) execute(
 		if body == "" {
 			return fail("empty_body", "评论内容不能为空")
 		}
-		mentioned := stringSlice(request.Payload["mentioned_agent_ids"])
+		var mentioned []string
+		if rawMentioned, supplied := request.Payload["mentioned_agent_ids"]; supplied && rawMentioned != nil {
+			var validMentioned bool
+			mentioned, validMentioned = strictStringSlice(rawMentioned)
+			if !validMentioned {
+				return fail("invalid_argument", "mentioned_agent_ids 必须是字符串数组")
+			}
+		}
 		for _, targetAgentID := range mentioned {
 			if targetAgentID == scope.AgentID {
 				return fail("self_mention", "Agent 不能直接 @ 自己")
 			}
 		}
 		var workItems []nodeprotocol.WorkPlanItem
-		if value, supplied := request.Payload["work_items"]; supplied {
+		if value, supplied := request.Payload["work_items"]; supplied && value != nil {
 			raw, err := json.Marshal(value)
 			if err != nil {
 				return fail("invalid_argument", "work_items 必须是有效的分工数组")
@@ -228,7 +248,7 @@ func (s *Service) execute(
 			}
 		}
 		appendNew := false
-		if value, supplied := request.Payload["append_new"]; supplied {
+		if value, supplied := request.Payload["append_new"]; supplied && value != nil {
 			var ok bool
 			appendNew, ok = value.(bool)
 			if !ok {
@@ -287,9 +307,13 @@ func (s *Service) execute(
 		if err != nil {
 			return fail("instances_failed", "读取 Agent 实例失败")
 		}
-		instancesByAgent := make(map[string]domain.IssueAgentInstance, len(instances))
+		primaryByAgent := make(map[string]domain.IssueAgentInstance, len(instances))
+		allByAgent := make(map[string][]map[string]any, len(instances))
 		for _, instance := range instances {
-			instancesByAgent[instance.AgentID] = instance
+			allByAgent[instance.AgentID] = append(allByAgent[instance.AgentID], instanceSummary(instance))
+			if prev, exists := primaryByAgent[instance.AgentID]; !exists || instancePriority(instance) >= instancePriority(prev) {
+				primaryByAgent[instance.AgentID] = instance
+			}
 		}
 		items := make([]map[string]any, 0, len(agents))
 		for _, agent := range agents {
@@ -297,12 +321,13 @@ func (s *Service) execute(
 				"agent_id": agent.ID, "name": agent.Name, "status": agent.Status,
 				"is_self": agent.ID == scope.AgentID, "participating": false,
 			}
-			if instance, ok := instancesByAgent[agent.ID]; ok {
+			if instance, ok := primaryByAgent[agent.ID]; ok {
 				item["participating"] = true
 				item["instance_id"] = instance.ID
 				item["instance_status"] = instance.Status
 				item["last_activity_at"] = instance.LastActivityAt
 				item["pending_mentions"] = instance.PendingMentionCount
+				item["instances"] = allByAgent[agent.ID]
 			}
 			items = append(items, item)
 		}
@@ -375,20 +400,33 @@ func instanceSummary(instance domain.IssueAgentInstance) map[string]any {
 	}
 }
 
-func stringSlice(value any) []string {
+func instancePriority(instance domain.IssueAgentInstance) int {
+	switch instance.Status {
+	case domain.AgentInstanceRunning:
+		return 3
+	case domain.AgentInstancePaused:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func strictStringSlice(value any) ([]string, bool) {
 	switch typed := value.(type) {
 	case []string:
-		return append([]string(nil), typed...)
+		return append([]string(nil), typed...), true
 	case []any:
 		result := make([]string, 0, len(typed))
 		for _, item := range typed {
-			if text, ok := item.(string); ok {
-				result = append(result, text)
+			text, ok := item.(string)
+			if !ok {
+				return nil, false
 			}
+			result = append(result, text)
 		}
-		return result
+		return result, true
 	default:
-		return nil
+		return nil, false
 	}
 }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Button, Checkbox, Input } from "../ui";
-  import { onMount } from "svelte";
-  import { ArrowUp, Check, Folder, FolderOpen, Plus, RefreshCw } from "lucide-svelte";
+  import { onMount, tick } from "svelte";
+  import { ArrowUp, Check, ChevronRight, Folder, FolderOpen, Home, Plus, RefreshCw } from "lucide-svelte";
   import { api } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
 
@@ -37,6 +37,7 @@
   let highlighted = $state(0);
   let showHidden = $state(false);
   let input = $state<HTMLInputElement>();
+  let listEl = $state<HTMLDivElement>();
   let loadSerial = 0;
   let debounceTimer: number | undefined;
   let queryRevision = 0;
@@ -49,7 +50,13 @@
   let focusFrame: number | undefined;
 
   const normalize = (value: string) => value.replace(/\\/g, "/");
-  const trimSlash = (value: string) => value.length > 1 ? value.replace(/\/+$/, "") : value;
+  const isWindowsDriveRoot = (value: string) => /^[A-Za-z]:\/?$/.test(value);
+  const isRootPath = (value: string) => value === "/" || isWindowsDriveRoot(value);
+  const trimSlash = (value: string) => {
+    if (value === "/") return "/";
+    if (/^[A-Za-z]:\/+$/.test(value)) return `${value.slice(0, 2)}/`;
+    return value.length > 1 ? value.replace(/\/+$/, "") : value;
+  };
   const directoryPart = (value: string) => {
     if (value.endsWith("/")) return value;
     const index = value.lastIndexOf("/");
@@ -75,7 +82,47 @@
   });
   const hasCurrentDirectory = $derived(status === "ready" && Boolean(directory) &&
     trimSlash(toAbsolute(directoryPart(query))) === loadedQueryDirectory);
-  const canGoUp = $derived(hasCurrentDirectory && Boolean(home && trimSlash(directory) !== trimSlash(home)));
+  const canGoUp = $derived(
+    hasCurrentDirectory &&
+    Boolean(home && trimSlash(directory) !== trimSlash(home)) &&
+    !isRootPath(trimSlash(directory))
+  );
+  const breadcrumbs = $derived.by(() => {
+    if (!hasCurrentDirectory || !directory) return [] as Array<{ label: string; path: string }>;
+    const cleanDir = trimSlash(directory);
+    const cleanHome = trimSlash(home);
+    const homePrefix = cleanHome === "/" || isWindowsDriveRoot(cleanHome) ? cleanHome : `${cleanHome}/`;
+    if (cleanHome && (cleanDir === cleanHome || cleanDir.startsWith(homePrefix))) {
+      const rest = cleanDir.slice(cleanHome.length).split("/").filter(Boolean);
+      const segments: Array<{ label: string; path: string }> = [{ label: "~", path: cleanHome }];
+      let acc = cleanHome.replace(/\/+$/, "");
+      for (const part of rest) {
+        acc = `${acc}/${part}`;
+        segments.push({ label: part, path: acc });
+      }
+      return segments;
+    }
+    const driveMatch = /^([A-Za-z]:)(?:\/(.*))?$/.exec(cleanDir);
+    if (driveMatch) {
+      const drive = driveMatch[1];
+      const rest = (driveMatch[2] ?? "").split("/").filter(Boolean);
+      const segments: Array<{ label: string; path: string }> = [{ label: `${drive}/`, path: `${drive}/` }];
+      let acc = drive;
+      for (const part of rest) {
+        acc = `${acc}/${part}`;
+        segments.push({ label: part, path: acc });
+      }
+      return segments;
+    }
+    const parts = cleanDir.split("/").filter(Boolean);
+    const segments: Array<{ label: string; path: string }> = [{ label: "/", path: "/" }];
+    let acc = "";
+    for (const part of parts) {
+      acc = `${acc}/${part}`;
+      segments.push({ label: part, path: acc });
+    }
+    return segments;
+  });
   const exactEntry = $derived(
     leafPart(query) ? filteredEntries.find((entry) => entry.name === leafPart(query)) : undefined
   );
@@ -209,9 +256,16 @@
 
   function goUp() {
     if (!canGoUp) return;
-    const parts = trimSlash(directory).split("/");
+    const cleanDir = trimSlash(directory);
+    if (isRootPath(cleanDir)) return;
+    const parts = cleanDir.split("/");
     parts.pop();
-    navigate(parts.join("/") || "/");
+    const parent = parts.join("/");
+    if (/^[A-Za-z]:$/.test(parent)) {
+      navigate(`${parent}/`);
+      return;
+    }
+    navigate(parent || "/");
   }
 
   function select(path: string) {
@@ -245,15 +299,23 @@
     debounceTimer = window.setTimeout(() => void load(requestedDirectory, false), 140);
   }
 
+  function scrollHighlightedIntoView() {
+    void tick().then(() => {
+      listEl?.querySelector<HTMLElement>(`[data-dir-index="${highlighted}"]`)?.scrollIntoView?.({ block: "nearest" });
+    });
+  }
+
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === "ArrowDown" && filteredEntries.length) {
       event.preventDefault();
       highlighted = Math.min(filteredEntries.length - 1, highlighted + 1);
+      scrollHighlightedIntoView();
       return;
     }
     if (event.key === "ArrowUp" && filteredEntries.length) {
       event.preventDefault();
       highlighted = Math.max(0, highlighted - 1);
+      scrollHighlightedIntoView();
       return;
     }
     if (event.key === "Enter") {
@@ -292,7 +354,7 @@
 </script>
 
 <div class="grid gap-2.5">
-  <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 rounded-md border border-border bg-surface-subtle pr-1.5">
+  <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 rounded-md border border-border bg-surface-subtle pr-1.5 transition-colors focus-within:border-control-focus max-sm:grid-cols-1 max-sm:p-1.5">
     <div class="relative min-w-0">
       <FolderOpen class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
       <Input
@@ -316,15 +378,40 @@
 
   <div class="overflow-hidden rounded-md border border-border bg-surface">
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle px-2.5 py-2">
-      <Button variant="ghost" controlSize="sm" type="button" disabled={!canGoUp} onclick={goUp}>
-        <ArrowUp size={12} />{t("resources.parentDirectory")}
-      </Button>
+      <div class="flex min-w-0 flex-wrap items-center gap-1">
+        <Button variant="ghost" controlSize="sm" type="button" disabled={!canGoUp} onclick={goUp}>
+          <ArrowUp size={12} />{t("resources.parentDirectory")}
+        </Button>
+        {#if canGoUp && home}
+          <Button variant="ghost" controlSize="sm" type="button" aria-label="~" title="~" onclick={() => navigate(home)}>
+            <Home size={12} aria-hidden="true" />
+          </Button>
+        {/if}
+      </div>
       <label class="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted">
         <Checkbox inheritField={false} type="checkbox" checked={showHidden} onchange={toggleHidden} />
         {t("resources.showHidden")}
       </label>
     </div>
-    <div class="grid max-h-[270px] min-h-[190px] content-start overflow-y-auto p-1.5">
+    {#if breadcrumbs.length > 0}
+      <nav aria-label={t("resources.pathLabel")} class="flex flex-wrap items-center gap-0.5 border-b border-border bg-surface-subtle/50 px-2.5 py-1 font-mono text-2xs text-muted">
+        {#each breadcrumbs as crumb, idx (crumb.path)}
+          {#if idx > 0}
+            <ChevronRight size={11} class="shrink-0 opacity-60" aria-hidden="true" />
+          {/if}
+          {#if idx === breadcrumbs.length - 1}
+            <span class="truncate px-1 font-medium text-text">{crumb.label}</span>
+          {:else}
+            <button
+              type="button"
+              class="cursor-pointer truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-surface-hover hover:text-text"
+              onclick={() => navigate(crumb.path)}
+            >{crumb.label}</button>
+          {/if}
+        {/each}
+      </nav>
+    {/if}
+    <div bind:this={listEl} class="grid max-h-[270px] min-h-[190px] content-start overflow-y-auto p-1.5">
       {#if status === "loading"}
         <div class="grid min-h-[170px] place-items-center text-xs text-muted"><span class="inline-flex items-center gap-2"><RefreshCw size={13} class="animate-spin" />{t("common.loadingBlock")}</span></div>
       {:else if status === "error"}
@@ -336,11 +423,11 @@
         <div class="grid min-h-[170px] place-items-center text-xs text-muted">{t("resources.pickerEmpty")}</div>
       {:else}
         {#each filteredEntries as entry, index (entry.path)}
-          <div role="group" class="grid grid-cols-[minmax(0,1fr)_32px] items-center rounded-sm {index === highlighted ? 'bg-accent-subtle' : 'hover:bg-surface-hover'}" onmouseenter={() => (highlighted = index)}>
-            <button class="flex min-h-9 min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-2.5 text-left text-xs text-text" type="button" onclick={() => navigate(entry.path)}>
+          <div role="group" data-dir-index={index} class="group grid grid-cols-[minmax(0,1fr)_32px] items-center rounded-sm {index === highlighted ? 'bg-accent-subtle' : 'hover:bg-surface-hover'}" onmouseenter={() => (highlighted = index)}>
+            <button class="flex min-h-9 min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-2.5 text-left text-xs text-text" type="button" title={entry.path} onclick={() => navigate(entry.path)}>
               <Folder size={14} class="shrink-0 text-muted" /><span class="truncate">{entry.name}</span>
             </button>
-            <button class="grid size-7 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface hover:text-text" type="button" title={t("resources.quickSelect")} onclick={() => select(entry.path)}><Plus size={13} /></button>
+            <button class="grid size-7 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted transition-colors group-hover:text-secondary hover:bg-accent-subtle hover:text-accent" type="button" aria-label={t("resources.quickSelect")} title={t("resources.quickSelect")} onclick={() => select(entry.path)}><Plus size={13} /></button>
           </div>
         {/each}
       {/if}

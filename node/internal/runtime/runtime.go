@@ -43,10 +43,14 @@ type Runtime struct {
 	closing          bool
 	closeDone        chan struct{}
 	closeErr         error
+	toolCallerMu     sync.RWMutex
 	toolCaller       ToolCaller
 	mcpMu            sync.RWMutex
 	mcpResolver      func(context.Context, string) (map[string]json.RawMessage, error)
 	gitReader        *gitread.Service
+	gitOpsMu         sync.Mutex
+	writablePathsMu  sync.Mutex
+	writablePaths    map[string]map[string]bool
 	now              func() time.Time
 
 	activeGenerations sync.WaitGroup
@@ -58,7 +62,16 @@ type Runtime struct {
 
 // SetToolCaller 注入 node→server 工具 RPC 通道（由 daemon 在连接建立后设置）。
 func (r *Runtime) SetToolCaller(caller ToolCaller) {
+	r.toolCallerMu.Lock()
 	r.toolCaller = caller
+	r.toolCallerMu.Unlock()
+}
+
+func (r *Runtime) currentToolCaller() ToolCaller {
+	r.toolCallerMu.RLock()
+	caller := r.toolCaller
+	r.toolCallerMu.RUnlock()
+	return caller
 }
 
 func New(
@@ -437,14 +450,23 @@ func (r *Runtime) projectWorkspaceBase(projectID string) (string, error) {
 }
 
 type projectWorkspaceRepository struct {
-	ID          string
-	Name        string
-	RootDisplay string
-	Paths       []string
-	Scope       gitread.RepositoryExecutionScope
+	ID                   string
+	Name                 string
+	RootDisplay          string
+	ResourceIDs          []string
+	Paths                []string
+	Scope                gitread.RepositoryExecutionScope
+	MainRepoPath         string
+	WorktreeBranch       string
+	WorktreeResource     nodeprotocol.GitResourceRequest
+	WorktreeRepositoryID string
 }
 
 func (r *Runtime) prepareProjectWorkspace(projectID string, repositories []projectWorkspaceRepository) (string, []string, string, error) {
+	return r.prepareProjectWorkspaceWithSalt(projectID, "", repositories)
+}
+
+func (r *Runtime) prepareProjectWorkspaceWithSalt(projectID, scopeSalt string, repositories []projectWorkspaceRepository) (string, []string, string, error) {
 	projectDirectory, err := r.projectWorkspaceBase(projectID)
 	if err != nil {
 		return "", nil, "", err
@@ -453,6 +475,9 @@ func (r *Runtime) prepareProjectWorkspace(projectID string, repositories []proje
 	// project-wide CWD allowed another scope to overwrite a running Provider's
 	// repository map, even though its InstanceConfig still held the old roots.
 	values := []string{projectDirectory}
+	if scopeSalt != "" {
+		values = append(values, scopeSalt)
+	}
 	writable := make([]string, 0, len(repositories))
 	for _, repository := range repositories {
 		values = append(values, repository.ID, repository.Scope.Hash)
@@ -513,7 +538,8 @@ func (r *Runtime) resolveProjectWorkspaceRepositories(
 		}
 		repositories = append(repositories, projectWorkspaceRepository{
 			ID: summary.ID, Name: summary.Label, RootDisplay: summary.RootDisplay,
-			Paths: append([]string(nil), scope.WritableRoots...), Scope: scope,
+			ResourceIDs: append([]string(nil), summary.ResourceIDs...),
+			Paths:       append([]string(nil), scope.WritableRoots...), Scope: scope,
 		})
 	}
 	sort.Slice(repositories, func(i, j int) bool {
@@ -1106,6 +1132,7 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 			Prompt: payload.Prompt, Attachments: payload.Attachments,
 			Model: payload.Model, NativeSessionID: payload.NativeSessionID,
 			ReadOnly: payload.ReadOnly, DisableTools: payload.DisableTools,
+			ApprovalMode: nodeprotocol.NormalizeApprovalMode(payload.ApprovalMode),
 		}
 		r.managersMu.Lock()
 		metadata, registered := r.providerMetadata[payload.Provider]
@@ -1129,6 +1156,23 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 		if resolveRepositoriesErr != nil {
 			return nil, resolveRepositoriesErr
 		}
+		effectiveRepositories := workspaceRepositories
+		workspaceSalt := ""
+		worktreeIsolated := false
+		if payload.WorktreeHint && payload.IssueID != "" && len(workspaceRepositories) > 0 {
+			isolatedRepos, wtErr := r.ensureIssueWorktrees(ctx, payload.ProjectID, payload.IssueID, workspaceRepositories)
+			if wtErr != nil {
+				return nil, codedError("workspace_unavailable", "无法准备任务隔离 Worktree: "+wtErr.Error())
+			}
+			effectiveRepositories = isolatedRepos
+			for _, repo := range isolatedRepos {
+				if repo.WorktreeBranch != "" {
+					workspaceSalt = "issue-worktree:" + payload.IssueID
+					worktreeIsolated = true
+					break
+				}
+			}
+		}
 		var workspace, workspaceScopeHash string
 		var writableRepositories []string
 		var workspaceErr error
@@ -1140,7 +1184,7 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 				workspaceErr = writeRuntimeFileAtomically(workspace, "AGENTS.md", []byte("# Work history assistant\nOnly use the supplied read-only work history tools. This is an isolated IPC workspace, not a project. Never inspect unrelated files or modify business data.\n"))
 			}
 		} else {
-			workspace, writableRepositories, workspaceScopeHash, workspaceErr = r.prepareProjectWorkspace(payload.ProjectID, workspaceRepositories)
+			workspace, writableRepositories, workspaceScopeHash, workspaceErr = r.prepareProjectWorkspaceWithSalt(payload.ProjectID, workspaceSalt, effectiveRepositories)
 		}
 		if workspaceErr != nil {
 			return nil, codedError("workspace_unavailable", "无法准备项目工作区: "+workspaceErr.Error())
@@ -1182,7 +1226,7 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 			return nil, err
 		}
 		manager.SetToolBrokerProvider(func(runID, issueID, instanceID, agentID string) *ToolBroker {
-			return NewToolBroker(r.toolCaller, runID, issueID, instanceID, agentID)
+			return NewToolBroker(r.currentToolCaller(), runID, issueID, instanceID, agentID)
 		})
 		mcpServers, err := r.resolveMCP(ctx, payload.ProjectID, payload.ReadOnly || payload.DisableTools)
 		if err != nil {
@@ -1239,7 +1283,7 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 				event.Payload = map[string]any{}
 			}
 			event.Payload["provider_id"] = payload.Provider
-			if err := compactions.settle(eventCtx, event, appendEvent); err != nil {
+			if err := compactions.settle(eventCtx, event, appendEvent); err != nil && !errors.Is(err, localstore.ErrEventOutboxFull) {
 				return err
 			}
 			return appendEvent(eventCtx, event)
@@ -1321,18 +1365,29 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 		var selectedBridge *FileBridge
 		var mcpHost *runMCPHost
 		if (payload.IssueID != "" || payload.AssistantSessionID != "") && !payload.DisableTools {
-			broker := NewToolBroker(r.toolCaller, payload.RunID, payload.IssueID,
+			broker := NewToolBroker(r.currentToolCaller(), payload.RunID, payload.IssueID,
 				payload.IssueAgentInstanceID, payload.AgentID)
 			broker.workAssistant = payload.AssistantSessionID != ""
+			mcpReadOnly := request.ReadOnly && !payload.PlanMode
+			var mcpHostErr error
 			if (payload.IssueID != "" || payload.AssistantSessionID != "") && metadata.Supports("mcp_tools") {
-				host, hostErr := newRunMCPHost(ctx, broker, request.ReadOnly)
+				host, hostErr := newRunMCPHost(ctx, broker, mcpReadOnly)
 				if hostErr == nil {
 					mcpHost = host
 					request.MCPURL, request.MCPToken = host.URL(), host.Token()
 					defer mcpHost.Close()
+				} else {
+					mcpHostErr = hostErr
 				}
 			}
 			if mcpHost == nil {
+				if !metadata.Supports("file_bridge") {
+					detail := "Provider requires MCP tools and does not support FileBridge"
+					if mcpHostErr != nil {
+						detail = mcpHostErr.Error()
+					}
+					return nil, codedError("bridge_unavailable", "无法初始化工具桥接: "+detail)
+				}
 				bridge, bridgeErr := NewFileBridge(request.CWD, payload.RunID, broker, log.New(os.Stderr, "bridge/", log.LstdFlags))
 				if bridgeErr != nil {
 					return nil, codedError("bridge_unavailable", "无法初始化工具桥接: "+bridgeErr.Error())
@@ -1379,7 +1434,7 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 				if payload.AssistantSessionID != "" {
 					request.Prompt += "\n\n" + workMCPToolsMarkdown()
 				} else {
-					request.Prompt += "\n\n" + issueMCPToolsMarkdown(payload.AgentID, request.ReadOnly)
+					request.Prompt += "\n\n" + issueMCPToolsMarkdown(payload.AgentID, mcpReadOnly)
 				}
 			}
 		}
@@ -1412,9 +1467,34 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 				}
 			}
 		}
+		if !request.ReadOnly && !payload.DisableTools && len(effectiveRepositories) > 0 {
+			sharedDirty, releaseWritable := r.beginWritablePaths(payload.RunID, writableRepositories)
+			defer releaseWritable()
+			r.captureRunCheckpoint(ctx, payload.RunID, payload.IssueID, payload.ProjectID, worktreeIsolated, sharedDirty, effectiveRepositories)
+		}
 		if len(workspaceRepositories) > 0 {
-			r.captureRunGitSnapshots(projectGitReader, ctx, payload, workspaceRepositories, "start", 15*time.Second)
-			defer r.captureRunGitSnapshots(projectGitReader, context.Background(), payload, workspaceRepositories, "end", 5*time.Second)
+			snapshotResources := payload.GitResources
+			snapshotRepos := workspaceRepositories
+			if worktreeIsolated {
+				wtResList := make([]nodeprotocol.GitResourceRequest, 0, len(effectiveRepositories))
+				wtRepoList := make([]projectWorkspaceRepository, 0, len(effectiveRepositories))
+				for _, repo := range effectiveRepositories {
+					if repo.WorktreeResource.Path != "" && repo.WorktreeRepositoryID != "" {
+						wtResList = append(wtResList, repo.WorktreeResource)
+						cloned := repo
+						cloned.ID = repo.WorktreeRepositoryID
+						wtRepoList = append(wtRepoList, cloned)
+					}
+				}
+				if len(wtResList) > 0 && len(wtRepoList) > 0 {
+					snapshotResources = wtResList
+					snapshotRepos = wtRepoList
+				}
+			}
+			snapshotPayload := payload
+			snapshotPayload.GitResources = snapshotResources
+			r.captureRunGitSnapshots(projectGitReader, ctx, snapshotPayload, snapshotRepos, "start", 15*time.Second)
+			defer r.captureRunGitSnapshots(projectGitReader, context.Background(), snapshotPayload, snapshotRepos, "end", 5*time.Second)
 		}
 		if validateErr := validateProjectWorkspaceRepositories(ctx, projectGitReader, gitRequest, workspaceRepositories); validateErr != nil {
 			return nil, validateErr

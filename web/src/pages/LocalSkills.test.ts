@@ -52,10 +52,15 @@ describe("Skill uninstall conflict", () => {
     const installedList = screen.getByRole("region", { name: t("localSkills.installed") });
     await within(installedList).findByText("Hallmark");
     await fireEvent.click(within(installedList).getByRole("button", { name: t("localSkills.uninstall") }));
+    const dialog1 = await screen.findByRole("dialog");
+    await fireEvent.click(within(dialog1).getByRole("button", { name: t("localSkills.uninstall") }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(t("errors.codes.skill_in_use"));
     expect(alert).not.toHaveTextContent(t("errors.codes.invalid_argument"));
     expect(alert).not.toHaveTextContent("private-runtime-payload");
+    // Close the confirm dialog showing the conflict error so we can retry later.
+    await fireEvent.click(within(dialog1).getByRole("button", { name: t("common.cancel") }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(within(installedList).getByText("Hallmark")).toBeInTheDocument();
     expect(installed).toBe(true);
     expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
@@ -65,6 +70,8 @@ describe("Skill uninstall conflict", () => {
     inUse = false;
     await waitFor(() => expect(within(installedList).getByRole("button", { name: t("localSkills.uninstall") })).toBeEnabled());
     await fireEvent.click(within(installedList).getByRole("button", { name: t("localSkills.uninstall") }));
+    const dialog2 = await screen.findByRole("dialog");
+    await fireEvent.click(within(dialog2).getByRole("button", { name: t("localSkills.uninstall") }));
     await waitFor(() => expect(within(installedList).queryByText("Hallmark")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(calls.filter((call) => call.method === "DELETE")).toEqual([

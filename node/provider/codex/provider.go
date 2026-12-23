@@ -67,6 +67,8 @@ func newInstance(options provider.InstanceOptions) (provider.Adapter, error) {
 	client.readOnly = options.Config.ReadOnly
 	client.disableTools = options.Config.DisableTools
 	client.systemPrompt = options.Config.SystemPrompt
+	client.computerUse = options.Config.ComputerUse
+	client.mcpServers = options.Config.MCPServers
 	client.writableRepositories = provider.CanonicalWritableRepositories(options.Config.WritableRepositories)
 	home, err := os.UserHomeDir()
 	if err != nil {

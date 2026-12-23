@@ -60,6 +60,8 @@ export class InspirationSaveQueue {
   private baseline: Inspiration;
   private titleRevision = 0;
   private pending?: Promise<void>;
+  private draining = false;
+  private latestRead?: () => InspirationDraft;
   private stopped = false;
   constructor(
     private readonly noteID: string,
@@ -93,35 +95,55 @@ export class InspirationSaveQueue {
     this.stopped = true;
   }
   flush(read: () => InspirationDraft): Promise<void> {
-    if (this.pending) return this.pending;
-    this.pending = this.drain(read).finally(() => {
-      this.pending = undefined;
-    });
-    return this.pending;
+    this.latestRead = read;
+    if (this.pending) {
+      if (this.draining) return this.pending;
+      return this.pending.then(() => this.flush(read));
+    }
+    this.draining = true;
+    let failed = false;
+    const run = this.drain(() => this.latestRead!())
+      .catch((error) => {
+        failed = true;
+        throw error;
+      })
+      .finally(() => {
+        this.draining = false;
+        if (this.pending === run) this.pending = undefined;
+        if (!failed && !this.stopped && this.latestRead && this.dirty(noteDraft(this.latestRead()))) {
+          void this.flush(this.latestRead).catch(() => {});
+        }
+      });
+    this.pending = run;
+    return run;
   }
   private async drain(read: () => InspirationDraft) {
-    while (!this.stopped) {
-      const draft = noteDraft(read());
-      if (!this.dirty(draft)) return;
-      const baseline = this.baseline;
-      const patch: InspirationPatch = { markdown: draft.markdown, project_id: draft.project_id, completed: draft.completed,
-        ...(this.titleDirty(draft) ? { title: draft.title } : {}) };
-      let saved: Inspiration;
-      try {
-        saved = await this.write(this.noteID, baseline.version, patch);
-      } catch (error) {
-        if (this.stopped || !(error instanceof APIError) || error.status !== 409 || !this.reload) throw error;
-        const latest = await this.reload(this.noteID).catch(() => null);
-        if (!latest || latest.version <= baseline.version || !sameBody(baseline, latest)) throw error;
-        this.acceptServer(latest);
-        if (this.stopped) return;
-        // One narrow title-only rebase. A second conflict remains visible.
-        saved = await this.write(this.noteID, latest.version, patch);
+    try {
+      while (!this.stopped) {
+        const draft = noteDraft(read());
+        if (!this.dirty(draft)) return;
+        const baseline = this.baseline;
+        const patch: InspirationPatch = { markdown: draft.markdown, project_id: draft.project_id, completed: draft.completed,
+          ...(this.titleDirty(draft) ? { title: draft.title } : {}) };
+        let saved: Inspiration;
+        try {
+          saved = await this.write(this.noteID, baseline.version, patch);
+        } catch (error) {
+          if (this.stopped || !(error instanceof APIError) || error.status !== 409 || !this.reload) throw error;
+          const latest = await this.reload(this.noteID).catch(() => null);
+          if (!latest || latest.version <= baseline.version || !sameBody(baseline, latest)) throw error;
+          this.acceptServer(latest);
+          if (this.stopped) return;
+          // One narrow title-only rebase. A second conflict remains visible.
+          saved = await this.write(this.noteID, latest.version, patch);
+        }
+        const latest = this.baseline.version > saved.version && sameBody(saved, this.baseline) ? this.baseline : saved;
+        this.baseline = latest;
+        this.titleRevision = draft.titleRevision ?? this.titleRevision;
+        if (!this.stopped) this.onSaved(latest, draft);
       }
-      const latest = this.baseline.version > saved.version && sameBody(saved, this.baseline) ? this.baseline : saved;
-      this.baseline = latest;
-      this.titleRevision = draft.titleRevision ?? this.titleRevision;
-      if (!this.stopped) this.onSaved(latest, draft);
+    } finally {
+      this.draining = false;
     }
   }
 }

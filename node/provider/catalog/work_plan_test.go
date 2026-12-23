@@ -8,7 +8,7 @@ import (
 )
 
 func TestStrictNoToolsCapabilitiesAreExplicitAndHonest(t *testing.T) {
-	for id, want := range map[string]bool{"opencode": true, "claude": true, "codex": false} {
+	for id, want := range map[string]bool{"opencode": true, "claude": true, "pi": true, "codex": false} {
 		definition, ok := catalog.Lookup(id)
 		if !ok || definition.Metadata.Supports("no_tools") != want {
 			t.Fatalf("%s has incorrect strict NoTools manifest", id)

@@ -23,7 +23,7 @@ if [[ "$ARCH" != "amd64" ]]; then
   printf 'Windows 目前只构建 amd64，当前值：%s\n' "$ARCH" >&2
   exit 1
 fi
-if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?(\+[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+if [[ ! "$VERSION" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?(\+[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
   printf 'TEAMVA_VERSION 必须是语义化版本号，当前值：%s\n' "$VERSION" >&2
   exit 1
 fi
@@ -105,9 +105,12 @@ cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/NOTICE" "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$P
 
 PACKAGE_WIN="$(cygpath -w "$PACKAGE")"
 OUTPUT_WIN="$(cygpath -w "$OUTPUT_DIR/$ASSET_NAME")"
+SQ="'"
+PACKAGE_WIN_PS="${PACKAGE_WIN//"$SQ"/"$SQ$SQ"}"
+OUTPUT_WIN_PS="${OUTPUT_WIN//"$SQ"/"$SQ$SQ"}"
 rm -f "$OUTPUT_DIR/$ASSET_NAME"
 powershell.exe -NoProfile -NonInteractive -Command \
-  "Compress-Archive -Path '$PACKAGE_WIN' -DestinationPath '$OUTPUT_WIN' -Force"
+  "Compress-Archive -Path '$PACKAGE_WIN_PS' -DestinationPath '$OUTPUT_WIN_PS' -Force"
 
 node -e '
 const crypto = require("node:crypto");

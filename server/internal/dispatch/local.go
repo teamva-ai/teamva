@@ -407,6 +407,106 @@ func (l *Local) GetRunGitSnapshots(ctx context.Context, runID string) ([]nodepro
 	return reader.GetRunGitSnapshots(ctx, runID)
 }
 
+func (l *Local) GetRunCheckpoint(ctx context.Context, runID string) (*nodeprotocol.RunCheckpointRecord, error) {
+	ops, ok := l.controller.(interface {
+		GetRunCheckpoint(context.Context, string) (*nodeprotocol.RunCheckpointRecord, error)
+	})
+	if !ok {
+		return nil, unsupportedGitRead()
+	}
+	return ops.GetRunCheckpoint(ctx, runID)
+}
+
+func (l *Local) RollbackRunCheckpoint(ctx context.Context, req nodeprotocol.RollbackCheckpointRequest) (nodeprotocol.RollbackCheckpointResult, error) {
+	ops, ok := l.controller.(interface {
+		RollbackRunCheckpoint(context.Context, nodeprotocol.RollbackCheckpointRequest) (nodeprotocol.RollbackCheckpointResult, error)
+	})
+	if !ok {
+		return nodeprotocol.RollbackCheckpointResult{}, unsupportedGitRead()
+	}
+	return ops.RollbackRunCheckpoint(ctx, req)
+}
+
+func (l *Local) GetGitWorktreeStatus(ctx context.Context, req nodeprotocol.GitWorktreeStatusRequest) (nodeprotocol.GitWorktreeStatusResult, error) {
+	ops, ok := l.controller.(interface {
+		GetGitWorktreeStatus(context.Context, nodeprotocol.GitWorktreeStatusRequest) (nodeprotocol.GitWorktreeStatusResult, error)
+	})
+	if !ok {
+		return nodeprotocol.GitWorktreeStatusResult{}, unsupportedGitRead()
+	}
+	return ops.GetGitWorktreeStatus(ctx, req)
+}
+
+func (l *Local) CommitGitChanges(ctx context.Context, req nodeprotocol.GitCommitRequest) (nodeprotocol.GitCommitResult, error) {
+	ops, ok := l.controller.(interface {
+		CommitGitChanges(context.Context, nodeprotocol.GitCommitRequest) (nodeprotocol.GitCommitResult, error)
+	})
+	if !ok {
+		return nodeprotocol.GitCommitResult{}, unsupportedGitRead()
+	}
+	return ops.CommitGitChanges(ctx, req)
+}
+
+func (l *Local) MergeIssueWorktree(ctx context.Context, req nodeprotocol.GitMergeWorktreeRequest) (nodeprotocol.GitMergeWorktreeResult, error) {
+	ops, ok := l.controller.(interface {
+		MergeIssueWorktree(context.Context, nodeprotocol.GitMergeWorktreeRequest) (nodeprotocol.GitMergeWorktreeResult, error)
+	})
+	if !ok {
+		return nodeprotocol.GitMergeWorktreeResult{}, unsupportedGitRead()
+	}
+	return ops.MergeIssueWorktree(ctx, req)
+}
+
+func (l *Local) CleanupIssueWorktrees(ctx context.Context, issueID string) error {
+	ops, ok := l.controller.(interface {
+		CleanupIssueWorktrees(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	return ops.CleanupIssueWorktrees(ctx, issueID)
+}
+
+func (l *Local) CreateGitPullRequest(ctx context.Context, req nodeprotocol.GitCreatePRRequest) (nodeprotocol.GitCreatePRResult, error) {
+	ops, ok := l.controller.(interface {
+		CreateGitPullRequest(context.Context, nodeprotocol.GitCreatePRRequest) (nodeprotocol.GitCreatePRResult, error)
+	})
+	if !ok {
+		return nodeprotocol.GitCreatePRResult{}, unsupportedGitRead()
+	}
+	return ops.CreateGitPullRequest(ctx, req)
+}
+
+func (l *Local) ResolveIssueGitResources(ctx context.Context, projectID, issueID string, resources []nodeprotocol.GitResourceRequest) ([]nodeprotocol.GitResourceRequest, error) {
+	ops, ok := l.controller.(interface {
+		ResolveIssueGitResources(context.Context, string, string, []nodeprotocol.GitResourceRequest) ([]nodeprotocol.GitResourceRequest, error)
+	})
+	if !ok {
+		return resources, nil
+	}
+	return ops.ResolveIssueGitResources(ctx, projectID, issueID, resources)
+}
+
+func (l *Local) ResolveIssueWorktreePaths(issueID string) map[string]string {
+	ops, ok := l.controller.(interface {
+		ResolveIssueWorktreePaths(string) map[string]string
+	})
+	if !ok {
+		return nil
+	}
+	return ops.ResolveIssueWorktreePaths(issueID)
+}
+
+func (l *Local) ListIssueWorktreeSummaries(ctx context.Context, issueIDs []string) ([]nodeprotocol.IssueWorktreeSummary, error) {
+	ops, ok := l.controller.(interface {
+		ListIssueWorktreeSummaries(context.Context, []string) ([]nodeprotocol.IssueWorktreeSummary, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return ops.ListIssueWorktreeSummaries(ctx, issueIDs)
+}
+
 func unsupportedGitRead() error {
 	return &nodeprotocol.GitReadError{
 		Code: "capability_unsupported", Message: "当前运行模式不支持项目 Git 只读能力",
@@ -580,31 +680,78 @@ func (l *Local) processMention(ctx context.Context) (bool, error) {
 		_ = l.repository.DeadLetterLocalIssueMention(context.Background(), claim.MentionID,
 			claim.ClaimToken, cause.Error())
 	}
+	isPermanentMentionLookupErr := func(cause error) bool {
+		if cause == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+			return false
+		}
+		var dErr *domain.Error
+		if !errors.As(cause, &dErr) {
+			return false
+		}
+		return dErr.Code == "not_found" || dErr.Code == "invalid_argument" || dErr.HTTPStatus == 404 || dErr.HTTPStatus == 400
+	}
 	issue, err := l.repository.GetIssue(ctx, claim.UserID, claim.IssueID)
 	if err != nil {
-		deadLetter(err)
+		if isPermanentMentionLookupErr(err) {
+			deadLetter(err)
+			return true, nil
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		retry(err)
 		return true, nil
 	}
 	comments, truncated, err := l.repository.ListIssuePromptComments(ctx, claim.UserID, claim.IssueID)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
 		retry(err)
 		return true, nil
 	}
 	prompt := buildMentionPrompt(issue, comments)
+	if metaReader, ok := l.repository.(interface {
+		GetIssueRollbackNotice(context.Context, string) (string, error)
+	}); ok {
+		if notice, nErr := metaReader.GetIssueRollbackNotice(ctx, issue.ID); nErr == nil && notice != "" {
+			prompt += "\n\n## 工作区回滚提醒\n" + notice
+		}
+	}
 	// An older queued mention may fall outside the recent history window. Keep
 	// the actual activation source independently, rather than silently turning
 	// another recent comment into the current instruction.
 	trigger, err := l.repository.GetIssueComment(ctx, claim.UserID, claim.CommentID)
-	if err != nil || trigger.IssueID != issue.ID {
-		if err == nil {
-			err = domain.NotFound("评论", claim.CommentID)
+	if err != nil {
+		if isPermanentMentionLookupErr(err) {
+			deadLetter(err)
+			return true, nil
 		}
-		deadLetter(err)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		retry(err)
+		return true, nil
+	}
+	if trigger.IssueID != issue.ID {
+		deadLetter(domain.NotFound("评论", claim.CommentID))
 		return true, nil
 	}
 	prompt += "\n\n## 触发本次委派的评论\ncomment_id: " + trigger.ID + "\n" + clipMentionText(trigger.Body, 64<<10)
 	if truncated || len(trigger.Body) > 64<<10 {
 		prompt += "\n（上下文已裁剪；需要评论全文时使用 issue_get 的 comment_id 参数精确读取。）"
+	}
+	if planReader, ok := l.repository.(interface {
+		GetCommentPlanMode(context.Context, string) (bool, error)
+	}); ok {
+		planMode, pErr := planReader.GetCommentPlanMode(ctx, trigger.ID)
+		if pErr != nil {
+			retry(pErr)
+			return true, nil
+		}
+		if planMode {
+			prompt += "\n\n[Plan Mode — Read-Only]\nDo not modify any files or run mutating commands. Inspect the relevant code/context and publish a clear, actionable step-by-step implementation plan to this Issue using issue_comment_create."
+		}
 	}
 	_, err = l.repository.CreateRunForClaimedMention(ctx, claim,
 		[]domain.ContentBlock{{Type: "text", Text: prompt}}, "mention:"+claim.MentionID)
@@ -639,7 +786,7 @@ func buildMentionPrompt(issue domain.Issue, comments []domain.IssueComment) stri
 	value.WriteString("\n\n## 状态\n")
 	value.WriteString(issue.Status)
 	if issue.WorktreeHint {
-		value.WriteString("\n\n如需修改 Git 仓库，请先创建独立 worktree，并将名称与路径写入评论。")
+		value.WriteString("\n\n本任务已启用自动隔离的 Git Worktree 分支（已列在工作区 AGENTS.md 的 writable_roots 中）。请直接在该隔离目录读写代码；无需手动执行 git worktree add，提交与合并由用户在「变更」面板统一操作。")
 	}
 	value.WriteString("\n\n## 评论历史\n")
 	start, remaining := len(comments), 32<<10
@@ -849,17 +996,30 @@ func (l *Local) flushEvents(ctx context.Context) error {
 		if err := l.controller.AckEvents(ctx, cursors); err != nil {
 			return err
 		}
+		// Only wake issueWaiters (which emits issue.changed) for non-delta events
+		// so token streaming does not spam issue-level refresh notifications.
+		notifyIssue := make(map[string]bool, len(cursors))
+		for _, event := range events {
+			if event.Type != "agent.delta" && event.Type != "output.delta" {
+				notifyIssue[event.RunID] = true
+			}
+		}
 		notified := make(map[string]struct{}, len(cursors))
 		for _, event := range events {
 			if _, exists := notified[event.RunID]; exists {
 				continue
 			}
 			notified[event.RunID] = struct{}{}
-			run, err := l.repository.LocalRun(ctx, event.RunID)
-			if err != nil {
-				slog.Warn("resolve issue for imported run events", "run_id", event.RunID, "error", err)
+			issueID := ""
+			if notifyIssue[event.RunID] {
+				run, err := l.repository.LocalRun(ctx, event.RunID)
+				if err != nil {
+					slog.Warn("resolve issue for imported run events", "run_id", event.RunID, "error", err)
+				} else {
+					issueID = run.IssueID
+				}
 			}
-			l.notifyRun(event.RunID, run.IssueID)
+			l.notifyRun(event.RunID, issueID)
 		}
 	}
 }
@@ -871,6 +1031,9 @@ func (l *Local) NotifyIssueActivation(issueID string) {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
+	if issueID == "" {
+		return
+	}
 	for waiter := range l.issueWaiters[issueID] {
 		select {
 		case waiter <- struct{}{}:
@@ -882,8 +1045,13 @@ func (l *Local) NotifyIssueActivation(issueID string) {
 // ActivateIssueMentions materializes queued mention conversations before the
 // desktop HTTP response returns. Provider execution still runs asynchronously.
 func (l *Local) ActivateIssueMentions(ctx context.Context, _ string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
 	for index := 0; index < 16; index++ {
-		worked, err := l.processMention(ctx)
+		worked, err := l.processMention(runCtx)
 		if err != nil {
 			return err
 		}
@@ -928,6 +1096,9 @@ func (l *Local) notifyRun(runID, issueID string) {
 		case waiter <- struct{}{}:
 		default:
 		}
+	}
+	if issueID == "" {
+		return
 	}
 	for waiter := range l.issueWaiters[issueID] {
 		select {

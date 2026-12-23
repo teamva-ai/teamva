@@ -13,9 +13,19 @@
   let crepe: CrepeType | undefined;
   let ready = $state(false);
   let error = $state<unknown>(null);
+  let uploadNotice = $state(false);
+  let uploadNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let source = "";
   let canonical = "";
   let edited = false;
+
+  function showUploadNotice() {
+    uploadNotice = true;
+    if (uploadNoticeTimer) clearTimeout(uploadNoticeTimer);
+    uploadNoticeTimer = setTimeout(() => {
+      uploadNotice = false;
+    }, 4000);
+  }
   export function getMarkdown() {
     if (!crepe || !ready) return source;
     const value = crepe.getMarkdown();
@@ -61,7 +71,13 @@
       editor.editor.config((ctx) => {
         // No blob: upload URLs that disappear after reload. Files/attachments
         // are outside this feature; stable Markdown image URLs still roundtrip.
-        ctx.update(uploadConfig.key, (config) => ({ ...config, uploader: async () => [] }));
+        ctx.update(uploadConfig.key, (config) => ({
+          ...config,
+          uploader: async (files) => {
+            if (files && files.length > 0) showUploadNotice();
+            return [];
+          }
+        }));
         ctx.update(editorViewOptionsCtx, (config) => ({
           ...config,
           attributes: {
@@ -93,6 +109,7 @@
     return () => {
       cancelled = true;
       ready = false;
+      if (uploadNoticeTimer) clearTimeout(uploadNoticeTimer);
       void initialized.then(() => crepe?.destroy()).catch(() => {});
     };
   });
@@ -100,7 +117,13 @@
     const anchor = (event.target as Element)?.closest?.("a[href]");
     if (!anchor) return;
     const href = anchor.getAttribute("href")?.trim() ?? "";
-    if (!/^(https?:|mailto:|#|\/)/i.test(href)) {
+    if (/^https?:\/\//i.test(href)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.open(href, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (href.startsWith("//") || !/^(mailto:|#|\/)/i.test(href)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -113,6 +136,14 @@
   onclickcapture={guardLink}
   role="presentation"
 >
+  {#if uploadNotice}
+    <p
+      role="status"
+      class="border-b border-warning/30 bg-warning-subtle px-4 py-1.5 text-xs text-warning"
+    >
+      {t("inspirations.formatHint")}
+    </p>
+  {/if}
   {#if error}<ErrorNotice {error} />{:else if !ready}<p class="p-4 text-sm text-muted">
       {t("common.loading")}
     </p>{/if}

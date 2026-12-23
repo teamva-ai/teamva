@@ -26,6 +26,7 @@ type desktopApp struct {
 	service     *serverapp.Local
 	cancel      context.CancelFunc
 	startErr    error
+	closed      bool
 	closeOnce   sync.Once
 	updateMu    sync.Mutex
 	startupDone chan struct{}
@@ -62,7 +63,22 @@ func (a *desktopApp) startup(ctx context.Context) {
 	}
 
 	a.mu.Lock()
+	alreadyClosed := a.closed
 	a.wails = ctx
+	if alreadyClosed {
+		a.startErr = context.Canceled
+		a.mu.Unlock()
+		close(a.startupDone)
+		cancel()
+		if service != nil && err == nil {
+			shutdownContext, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if closeErr := service.Close(shutdownContext); closeErr != nil {
+				log.Printf("Failed to close local service: %v", closeErr)
+			}
+			shutdownCancel()
+		}
+		return
+	}
 	a.service = service
 	a.cancel = cancel
 	a.startErr = err
@@ -130,9 +146,12 @@ func (a *desktopApp) monitorService(ctx context.Context, service *serverapp.Loca
 
 func (a *desktopApp) close() {
 	a.closeOnce.Do(func() {
-		a.mu.RLock()
+		a.mu.Lock()
+		a.closed = true
 		service, cancel := a.service, a.cancel
-		a.mu.RUnlock()
+		a.service = nil
+		a.cancel = nil
+		a.mu.Unlock()
 		if cancel != nil {
 			cancel()
 		}

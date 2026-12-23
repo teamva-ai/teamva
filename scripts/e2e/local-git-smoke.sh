@@ -263,9 +263,21 @@ register_code_resource() {
   REGISTERED_RESOURCE_VERSION="$(data '.version')"
   api POST "/v1/projects/$PROJECT_ID/resources/$REGISTERED_RESOURCE_ID/validate" 202 \
     "$(jq -cn --argjson version "$REGISTERED_RESOURCE_VERSION" '{expected_version:$version}')"
-  [[ "$(data '.status')" == ready ]] || fail 'code resource is not ready'
-  [[ "$(data '.git_detected')" == true ]] || fail 'code resource Git detection failed'
-  REGISTERED_RESOURCE_VERSION="$(data '.version')"
+  local attempt status git_detected version
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    api GET "/v1/projects/$PROJECT_ID/resources" 200
+    status="$(jq -r --arg id "$REGISTERED_RESOURCE_ID" '.data.items[] | select(.id == $id) | .status // ""' <<<"$RESPONSE")"
+    git_detected="$(jq -r --arg id "$REGISTERED_RESOURCE_ID" '.data.items[] | select(.id == $id) | (.git_detected // false)' <<<"$RESPONSE")"
+    version="$(jq -r --arg id "$REGISTERED_RESOURCE_ID" '.data.items[] | select(.id == $id) | .version // ""' <<<"$RESPONSE")"
+    if [[ "$status" == ready ]]; then
+      [[ "$git_detected" == true ]] || fail 'code resource Git detection failed'
+      REGISTERED_RESOURCE_VERSION="$version"
+      return 0
+    fi
+    [[ "$status" != failed ]] || fail 'code resource validation failed'
+    sleep 0.1
+  done
+  fail 'code resource is not ready'
 }
 
 REGISTERED_RESOURCE_ID=""

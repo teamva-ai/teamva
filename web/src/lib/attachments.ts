@@ -4,8 +4,8 @@ export const allowedImageAttachmentTypes = new Set([
   "image/png", "image/jpeg", "image/gif", "image/webp"
 ]);
 export const maximumImageAttachmentCount = 4;
-export const maximumImageAttachmentBytes = 512 * 1024;
-export const maximumImageAttachmentsBytes = 768 * 1024;
+export const maximumImageAttachmentBytes = 4 * 1024 * 1024;
+export const maximumImageAttachmentsBytes = 8 * 1024 * 1024;
 
 export interface ImageAttachmentDraft {
   filename: string;

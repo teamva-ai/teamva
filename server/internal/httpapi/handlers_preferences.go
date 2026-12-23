@@ -24,12 +24,13 @@ func (a *API) updateUserPreferences(c *gin.Context) {
 		Locale          *string         `json:"locale" binding:"omitempty,max=32"`
 		Theme           *string         `json:"theme" binding:"omitempty,max=16"`
 		AllowWrite      *bool           `json:"allow_write"`
+		ApprovalMode    *string         `json:"approval_mode" binding:"omitempty,max=32"`
 		Appearance      json.RawMessage `json:"appearance"`
 	}
 	if !bindJSON(c, &request) {
 		return
 	}
-	if request.Locale == nil && request.Theme == nil && request.AllowWrite == nil && request.Appearance == nil {
+	if request.Locale == nil && request.Theme == nil && request.AllowWrite == nil && request.ApprovalMode == nil && request.Appearance == nil {
 		respondError(c, domain.Invalid("至少提供一项用户设置"))
 		return
 	}
@@ -73,6 +74,15 @@ func (a *API) updateUserPreferences(c *gin.Context) {
 		allowWrite = *request.AllowWrite
 		changed = append(changed, "allow_write")
 	}
+	var approvalMode string
+	if request.ApprovalMode != nil {
+		approvalMode = strings.ToLower(strings.TrimSpace(*request.ApprovalMode))
+		if !domain.IsSupportedApprovalMode(approvalMode) {
+			respondError(c, domain.Invalid("approval_mode must be full_access, auto_edits, or supervised"))
+			return
+		}
+		changed = append(changed, "approval_mode")
+	}
 	// Omitted fields came from this exact snapshot. Never write them using a
 	// different requested version, even if another request advances that version
 	// between this read and the store's compare-and-swap.
@@ -84,7 +94,7 @@ func (a *API) updateUserPreferences(c *gin.Context) {
 	updated, err := a.store.UpdateUserPreferences(
 		c.Request.Context(), userID, request.ExpectedVersion, locale, theme, allowWrite,
 		current.LocaleExplicit || request.Locale != nil,
-		appearance,
+		appearance, approvalMode,
 	)
 	if err != nil {
 		respondError(c, err)

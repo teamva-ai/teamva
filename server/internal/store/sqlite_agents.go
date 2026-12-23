@@ -201,10 +201,44 @@ func (s *SQLite) DeleteAgent(ctx context.Context, userID, id string, expectedVer
 		  )
 		  AND NOT EXISTS (SELECT 1 FROM runs WHERE agent_id = agents.id AND deleted_at IS NULL
 		      AND status IN ('queued','starting','running','waiting_approval','cancelling'))
-		  AND NOT EXISTS (SELECT 1 FROM scheduled_tasks WHERE agent_id = agents.id AND deleted_at IS NULL AND enabled = 1)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM scheduled_tasks
+		      JOIN projects p ON p.id = scheduled_tasks.project_id AND p.deleted_at IS NULL
+		      WHERE scheduled_tasks.agent_id = agents.id AND scheduled_tasks.deleted_at IS NULL AND scheduled_tasks.enabled = 1
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM issue_agent_goals ig
+		      JOIN issues i ON i.id = ig.issue_id AND i.deleted_at IS NULL
+		      JOIN projects p ON p.id = i.project_id AND p.deleted_at IS NULL
+		      WHERE ig.agent_id = agents.id AND ig.deleted_at IS NULL
+		        AND ig.status IN ('active','paused','blocked','budget_reached')
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM conversation_goals cg
+		      JOIN agent_revisions ar ON ar.id = cg.agent_revision_id
+		      JOIN conversation_nodes n ON n.id = cg.node_id AND n.deleted_at IS NULL
+		      JOIN conversation_graphs g ON g.id = n.graph_id AND g.deleted_at IS NULL
+		      JOIN projects p ON p.id = g.project_id AND p.deleted_at IS NULL
+		      WHERE (ar.agent_id = agents.id OR n.agent_id = agents.id)
+		        AND cg.status IN ('active','paused','blocked','budget_reached')
+		  )
 		  AND NOT EXISTS (SELECT 1 FROM issue_comment_mentions WHERE target_agent_id = agents.id
 		      AND status IN ('pending','processing') AND consumed_at IS NULL)
-	`, now, now, id, expectedVersion, userID)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM app_metadata pending
+		      JOIN app_metadata batch ON batch.key = 'issue_work:v1:' || substr(pending.key, ?)
+		      JOIN issues work_issue ON work_issue.id = json_extract(batch.value, '$.issue_id') AND work_issue.deleted_at IS NULL
+		      JOIN projects work_project ON work_project.id = work_issue.project_id AND work_project.deleted_at IS NULL
+		      WHERE pending.key GLOB 'issue_work_pending:v1:*'
+		        AND COALESCE(json_extract(batch.value, '$.cancelled'), 0) = 0
+		        AND COALESCE(json_extract(batch.value, '$.settled'), 0) = 0
+		        AND EXISTS (
+		            SELECT 1 FROM json_each(batch.value, '$.items') item
+		            WHERE json_extract(item.value, '$.agent_id') = agents.id
+		              AND COALESCE(json_extract(item.value, '$.mention_id'), '') = ''
+		        )
+		  )
+	`, now, now, id, expectedVersion, userID, len(issueWorkPendingPrefix)+1)
 	if err != nil {
 		return err
 	}

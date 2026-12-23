@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Input, Textarea } from "../ui";
+  import { Button, Input, Textarea, hasOpenModal } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
   import {
     Bot,
@@ -8,18 +8,23 @@
     ChevronDown,
     CircleAlert,
     CircleDot,
+    Copy,
     GitCompareArrows,
+    Info,
+    Link2,
     LoaderCircle,
     Pencil,
     Send,
+    Square,
     Trash2,
     User,
     X,
     XCircle
   } from "lucide-svelte";
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { t } from "../lib/i18n.svelte";
   import { api, APIError } from "../lib/api";
+  import { isRelayActive } from "../lib/relay";
   import { queryClient } from "../lib/query";
   import {
     beginComposerSubmission, completeComposerSubmission, composerDraftKey, composerIdempotencyKey,
@@ -30,6 +35,13 @@
     canMentionAgent, insertAgentMention, mentionQueryAt, reconcileMentionRanges,
     resolveMentionedAgentIds, type MentionRange
   } from "../lib/mentions";
+  import {
+    applyTriggerReplacement, detectComposerTrigger, type ComposerTriggerMatch
+  } from "../lib/composerTriggers";
+  import ComposerQuickPicker from "../components/ComposerQuickPicker.svelte";
+  import ConfirmDialog from "../components/ConfirmDialog.svelte";
+  import GitBranchToolbar from "../components/GitBranchToolbar.svelte";
+  import LiveRunStepHint from "../components/LiveRunStepHint.svelte";
   import { subscribeIssueEvents } from "../lib/issueEventStream";
   import { maximumIssueWorkItems, newIssueWorkItem, validateIssueWorkItems } from "../lib/issueWork";
   import {
@@ -56,6 +68,7 @@
   import IssueWorkItems from "../components/IssueWorkItems.svelte";
   import { formatTime, isTerminal } from "../lib/helpers";
   import { location } from "../lib/router.svelte";
+  import { toastError, toastSuccess } from "../lib/toast.svelte";
   import type { GitRepositorySummary } from "../lib/gitChanges";
   import AgentSideSheet from "./AgentSideSheet.svelte";
 
@@ -76,29 +89,46 @@
   } = $props();
 
   // TanStack pauses background intervals; a hidden snapshot would prevent resuming after a hidden mount.
-  const instances = createQuery<Page<IssueAgentInstance>>(() => ({
-    queryKey: ["issue-instances", issue.id],
-    queryFn: () => api<Page<IssueAgentInstance>>(`/issues/${issue.id}/agent-instances`),
-    refetchInterval: 2_000
-  }));
   const runs = createQuery<Page<Run>>(() => ({
     queryKey: ["issue-runs", issue.id],
     queryFn: () => api<Page<Run>>(`/issues/${issue.id}/runs`),
-    refetchInterval: 2_000
+    refetchInterval: (query) => {
+      const active = query.state.data?.items.some((run) => !isTerminal(run.status));
+      if (isRelayActive()) return active ? 8_000 : 20_000;
+      return active ? 2_000 : 10_000;
+    }
+  }));
+  const hasActiveRunState = $derived(
+    Boolean(runs.data?.items.some((run) => !isTerminal(run.status)))
+  );
+  const instances = createQuery<Page<IssueAgentInstance>>(() => ({
+    queryKey: ["issue-instances", issue.id],
+    queryFn: () => api<Page<IssueAgentInstance>>(`/issues/${issue.id}/agent-instances`),
+    refetchInterval: () => {
+      if (isRelayActive()) return hasActiveRunState ? 8_000 : 20_000;
+      return hasActiveRunState ? 2_000 : 10_000;
+    }
   }));
   const comments = createQuery<Page<IssueComment>>(() => {
-    const hasActiveRun = runs.data?.items.some((run) => !isTerminal(run.status));
+    const hasActiveRun = hasActiveRunState;
     return {
       queryKey: ["issue-comments", issue.id],
       queryFn: () => api<Page<IssueComment>>(`/issues/${issue.id}/comments`),
       // Ordinary comment edits do not always emit SSE notifications, so idle tasks still poll.
-      refetchInterval: (query) => hasActiveRun || query.state.data?.items.some((comment) => comment.status === "working") ? 2_000 : 10_000
+      refetchInterval: (query) => {
+        const active = hasActiveRun || query.state.data?.items.some((comment) => comment.status === "working");
+        if (isRelayActive()) return active ? 10_000 : 20_000;
+        return active ? 2_000 : 10_000;
+      }
     };
   });
   const approvals = createQuery<Page<Approval>>(() => ({
     queryKey: ["approvals", "pending", issue.id],
     queryFn: () => api<Page<Approval>>("/approvals?status=pending"),
-    refetchInterval: 1_000
+    refetchInterval: () => {
+      if (isRelayActive()) return hasActiveRunState ? 8_000 : 20_000;
+      return hasActiveRunState ? 3_000 : 10_000;
+    }
   }));
   const agentName = $derived(
     (agentId: string) => agents.find((item) => item.id === agentId)?.name ?? agentId
@@ -169,6 +199,13 @@
     return item.action_kind;
   }
 
+  function approvalCwd(item: Approval): string {
+    const action = item.normalized_action ?? {};
+    const cwd = action.cwd;
+    if (typeof cwd !== "string" || !cwd.trim()) return "";
+    return cwd.trim() === approvalSummary(item).trim() ? "" : cwd.trim();
+  }
+
   const decideApproval = createMutation<
     Approval,
     Error,
@@ -198,6 +235,8 @@
   let workItems = $state<IssueWorkItemSpec[]>([]);
   let workPlanInput = $state<string | null>(null);
   let workPlanning = $state(false);
+  let workModeSwitchBanner = $state(false);
+  let workSubmitAttempted = $state(false);
   const workValidation = $derived(validateIssueWorkItems(workItems, agents.filter(canMentionAgent).map((agent) => agent.id)));
   const workPlanStale = $derived(workPlanInput !== null && workPlanInput !== prompt);
   const immediateWorkCount = $derived(workItems.filter((item) => !item.after.length).length);
@@ -221,6 +260,7 @@
     if (composerMode === "comment") {
       workItems = ids.map(newIssueWorkItem);
       composerMode = "work_items";
+      workSubmitAttempted = false;
     } else if (multiple) {
       workItems = [...workItems, ...ids.slice(0, maximumIssueWorkItems - workItems.length).map(newIssueWorkItem)];
     }
@@ -234,14 +274,32 @@
     workItems = [];
     workPlanInput = null;
     workPlanning = false;
+    workModeSwitchBanner = false;
+    workSubmitAttempted = false;
     savePrompt();
   }
 
-  function interceptMultipleAgents(agent?: Agent): boolean {
+  function stripActiveMentionQuery() {
+    if (!mentionOpen) return;
+    const start = mentionInsertAt;
+    const end = mentionInsertAt + mentionQuery.length + 1;
+    if (start < 0 || end > prompt.length || prompt[start] !== "@") return;
+    const before = prompt.slice(0, start).replace(/[ \t]+$/, "");
+    const after = prompt.slice(end);
+    const next = before && after ? `${before} ${after.trimStart()}` : `${before}${after}`;
+    if (next !== prompt) {
+      mentionRanges = reconcileMentionRanges(prompt, next, mentionRanges);
+      prompt = next;
+    }
+  }
+
+  function interceptMultipleAgents(agent?: Agent, stripPartial = false): boolean {
     if (composerMode !== "comment") return false;
     const ids = resolveMentionedAgentIds(prompt, mentionRanges, agents);
     if (agent && !ids.includes(agent.id)) ids.push(agent.id);
     if (ids.length < 2) return false;
+    if (stripPartial) stripActiveMentionQuery();
+    workModeSwitchBanner = true;
     enterWorkMode(ids);
     return true;
   }
@@ -250,6 +308,22 @@
   let mentionQuery = $state("");
   let mentionInsertAt = $state(0);
   let mentionActiveIndex = $state(0);
+  let mentionPopoverEl = $state<HTMLDivElement>();
+
+  $effect(() => {
+    if (!mentionOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (mentionPopoverEl?.contains(target) || promptInput?.contains(target)) return;
+      mentionOpen = false;
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handlePointerDown, true);
+  });
+  let quickTrigger = $state<ComposerTriggerMatch | null>(null);
+  let quickPicker = $state<{ handleKeyDown: (event: KeyboardEvent) => boolean } | null>(null);
+  let commentPlanMode = $state(false);
   let promptInput = $state<HTMLTextAreaElement>();
   let timelineScroll = $state<HTMLDivElement>();
   const mentionCandidates = $derived(
@@ -258,6 +332,23 @@
         canMentionAgent(item) &&
         item.name.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase())
     )
+  );
+  const draftMentionedAgentIds = $derived(
+    composerMode === "work_items" ? [] : resolveMentionedAgentIds(prompt, mentionRanges, agents)
+  );
+  const singleMentionedAgent = $derived(
+    draftMentionedAgentIds.length === 1
+      ? agents.find((a) => a.id === draftMentionedAgentIds[0]) ?? null
+      : null
+  );
+  function agentSkillsUnsupported(agent: Agent | null | undefined): boolean {
+    if (!agent?.agent_service_id) return false;
+    const svc = services.find((s) => s.id === agent.agent_service_id);
+    return svc ? svc.capabilities?.skills === false : false;
+  }
+  const singleAgentSkillsUnsupported = $derived(agentSkillsUnsupported(singleMentionedAgent));
+  const canToggleWorktree = $derived(
+    repositories.length > 0 && !(runs.data?.items ?? []).some((r) => !r.read_only)
   );
 
   // 候选打开条件：光标前最后一个 @ 到光标之间没有换行。允许查询串含空格，
@@ -278,13 +369,49 @@
       mentionInsertAt = query.start;
       mentionQuery = query.query;
       mentionActiveIndex = 0;
+      quickTrigger = null;
     } else {
       mentionOpen = false;
+      quickTrigger = detectComposerTrigger(prompt, target.selectionStart ?? prompt.length);
     }
   }
 
+  function insertSigilAtCaret(sigil: "@" | "#" | "/") {
+    if (!promptInput) return;
+    const prevPrompt = prompt;
+    const pos = promptInput.selectionStart ?? prevPrompt.length;
+    const before = prevPrompt.slice(0, pos);
+    const after = prevPrompt.slice(pos);
+    const prefixSpace = before.length > 0 && !/\s$/.test(before) ? " " : "";
+    const next = before + prefixSpace + sigil + after;
+    const nextCaret = before.length + prefixSpace.length + 1;
+    mentionRanges = reconcileMentionRanges(prevPrompt, next, mentionRanges);
+    prompt = next;
+    savePrompt();
+    requestAnimationFrame(() => {
+      if (!promptInput) return;
+      promptInput.focus();
+      promptInput.setSelectionRange(nextCaret, nextCaret);
+      updateMentionQuery(promptInput);
+    });
+  }
+
+  function applyQuickPickerSelection(replacement: string) {
+    if (!quickTrigger) return;
+    const prevPrompt = prompt;
+    const res = applyTriggerReplacement(prevPrompt, quickTrigger, replacement);
+    mentionRanges = reconcileMentionRanges(prevPrompt, res.text, mentionRanges);
+    prompt = res.text;
+    quickTrigger = null;
+    savePrompt();
+    requestAnimationFrame(() => {
+      promptInput?.focus();
+      promptInput?.setSelectionRange(res.caret, res.caret);
+    });
+  }
+
   function insertMention(agent: Agent) {
-    if (interceptMultipleAgents(agent)) return;
+    if (interceptMultipleAgents(agent, true)) return;
     const inserted = insertAgentMention(prompt, mentionRanges, mentionInsertAt, mentionInsertAt + mentionQuery.length + 1, agent);
     prompt = inserted.text;
     mentionRanges = inserted.ranges;
@@ -326,7 +453,14 @@
     if (commentSubmitting || sendComment.isPending || workPlanning) return;
     if (interceptMultipleAgents()) return;
     const body = prompt.trim();
-    if (composerMode === "work_items" ? workValidation || workPlanStale : !body) return;
+    if (composerMode === "work_items") {
+      if (workValidation || workPlanStale) {
+        workSubmitAttempted = true;
+        return;
+      }
+    } else if (!body) {
+      return;
+    }
     savePrompt();
     const snapshot = readComposerDraft(draftKey);
     if (!beginComposerSubmission(draftKey)) return;
@@ -334,6 +468,7 @@
     sendComment.mutate({
       issueId: issue.id, projectId, draftKey, snapshot, body,
       mentionedAgentIds: snapshot.mode === "work_items" ? [] : resolveMentionedAgentIds(snapshot.text, snapshot.mentions, agents),
+      planMode: commentPlanMode,
       idempotencyKey: snapshot.mode === "work_items" ? composerIdempotencyKey(draftKey) : undefined
     });
   }
@@ -341,15 +476,19 @@
   const sendComment = createMutation<
     IssueComment,
     Error,
-    { issueId: string; projectId: string; draftKey: string; snapshot: ComposerDraft; body: string; mentionedAgentIds: string[]; idempotencyKey?: string }
+    { issueId: string; projectId: string; draftKey: string; snapshot: ComposerDraft; body: string; mentionedAgentIds: string[]; planMode?: boolean; idempotencyKey?: string }
   >(() => ({
     mutationFn: (input) =>
       api<IssueComment>(`/issues/${input.issueId}/comments`, {
         body: { body: input.body, mentioned_agent_ids: input.mentionedAgentIds,
-          ...(input.snapshot.mode === "work_items" ? { work_items: input.snapshot.workItems } : {}) },
+          ...(input.snapshot.mode === "work_items" ? { work_items: input.snapshot.workItems } : {}),
+          ...(input.planMode && (input.mentionedAgentIds.length > 0 || input.snapshot.mode === "work_items") ? { plan_mode: true } : {}) },
         headers: input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey } : undefined
       }),
     onSuccess: (item, input) => {
+      if (input.planMode) commentPlanMode = false;
+      workModeSwitchBanner = false;
+      workSubmitAttempted = false;
       completeComposerSubmission(input.draftKey, input.snapshot);
       queryClient.setQueryData<Page<IssueComment>>(["issue-comments", input.issueId], (current) => ({
         ...current, items: [...(current?.items ?? []).filter((comment) => comment.id !== item.id), item]
@@ -370,17 +509,62 @@
     onSettled: (_item, _error, input) => finishComposerSubmission(input.draftKey)
   }));
 
-  // --- 评论编辑与删除：用户评论可编辑可删除，Agent 评论只可删除 ---
+  // --- Comment edit & delete: user comments can be edited/deleted; Agent comments can only be deleted ---
   let editingCommentId = $state("");
   let editDraft = $state("");
+  let editTextarea = $state<HTMLTextAreaElement>();
   let editEpoch = 0;
   let editVersion = 0;
+  let pendingDeleteComment = $state<IssueComment | null>(null);
+  let copiedCommentKey = $state("");
+  let copiedCommentTimer: number | undefined;
+
+  onDestroy(() => {
+    if (copiedCommentTimer !== undefined) window.clearTimeout(copiedCommentTimer);
+  });
+
+  function markCommentCopied(key: string) {
+    copiedCommentKey = key;
+    if (copiedCommentTimer !== undefined) window.clearTimeout(copiedCommentTimer);
+    copiedCommentTimer = window.setTimeout(() => {
+      if (copiedCommentKey === key) copiedCommentKey = "";
+    }, 1800);
+  }
+
+  async function copyCommentText(comment: IssueComment) {
+    try {
+      await navigator.clipboard.writeText(comment.body);
+      markCommentCopied(`text:${comment.id}`);
+      toastSuccess(t("common.copied"));
+    } catch {
+      toastError(t("common.error"));
+    }
+  }
+
+  async function copyCommentPermalink(comment: IssueComment) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("issue", issue.id);
+      url.searchParams.set("comment", comment.id);
+      for (const key of ["focus", "session", "run", "entry"]) url.searchParams.delete(key);
+      await navigator.clipboard.writeText(url.toString());
+      markCommentCopied(`link:${comment.id}`);
+      toastSuccess(t("common.copied"));
+    } catch {
+      toastError(t("common.error"));
+    }
+  }
 
   function startCommentEdit(comment: IssueComment) {
     editEpoch++;
     editingCommentId = comment.id;
     editVersion = comment.version;
     editDraft = comment.body;
+    void tick().then(() => {
+      editTextarea?.focus();
+      const length = editTextarea?.value.length ?? 0;
+      editTextarea?.setSelectionRange(length, length);
+    });
   }
 
   function cancelCommentEdit() {
@@ -419,6 +603,7 @@
     mutationFn: (input) =>
       api(`/comments/${input.id}?expected_version=${input.version}`, { method: "DELETE" }),
     onSuccess: (_result, input) => {
+      if (pendingDeleteComment?.id === input.id) pendingDeleteComment = null;
       if (issue.id === input.issueId && editingCommentId === input.id && editEpoch === input.epoch && editDraft === input.draft) cancelCommentEdit();
       queryClient.invalidateQueries({ queryKey: ["issue-comments", input.issueId] });
     }
@@ -426,8 +611,19 @@
 
   function requestCommentDelete(comment: IssueComment) {
     if (deleteComment.isPending) return;
-    if (!window.confirm(t("common.confirmDelete"))) return;
-    deleteComment.mutate({ id: comment.id, issueId: issue.id, version: comment.version, draft: editDraft, epoch: editEpoch });
+    deleteComment.reset();
+    pendingDeleteComment = comment;
+  }
+
+  function confirmCommentDelete() {
+    if (!pendingDeleteComment || deleteComment.isPending) return;
+    deleteComment.mutate({
+      id: pendingDeleteComment.id,
+      issueId: issue.id,
+      version: pendingDeleteComment.version,
+      draft: editDraft,
+      epoch: editEpoch
+    });
   }
 
   // --- Issue 标题就地编辑 ---
@@ -444,10 +640,17 @@
     titleTouched = false;
     titleEditing = false;
     mentionOpen = false;
+    quickTrigger = null;
     cancelCommentEdit();
+    pendingDeleteComment = null;
+    pendingStatusChange = null;
     sideSheetOpen = false;
-    sideSheetInstance = null;
+    sideSheetInstanceId = "";
+    sideSheetInstanceSnapshot = null;
     issueChangesOpen = false;
+    commentPlanMode = false;
+    workModeSwitchBanner = false;
+    workSubmitAttempted = false;
   });
 
   function startTitleEdit() {
@@ -468,9 +671,14 @@
   }
 
   function submitTitleEdit() {
-    if (!titleEditing) return;
+    if (!titleEditing || updateTitle.isPending) return;
     const title = titleDraft.trim();
-    if (!title || updateTitle.isPending) return;
+    if (!title) {
+      titleDraft = issue.title;
+      titleTouched = false;
+      titleEditing = false;
+      return;
+    }
     if (!titleTouched) {
       titleEditing = false;
       return;
@@ -548,10 +756,49 @@
     }
   }
 
+  let pendingStatusChange = $state<string | null>(null);
+
+  function issueStatusLabel(status: string): string {
+    switch (status) {
+      case "open":
+        return t("issues.statusOpen");
+      case "resolved":
+        return t("issues.statusResolved");
+      default:
+        return t("issues.statusClosed");
+    }
+  }
+
   function selectStatus(status: string) {
     statusMenuOpen = false;
     statusTrigger?.focus();
-    if (status !== issue.status) updateStatus.mutate({ issueId: issue.id, version: issue.version, status });
+    if (status === issue.status) return;
+    if ((status === "closed" || status === "resolved") && activeAgentEntries.length > 0) {
+      updateStatus.reset();
+      pendingStatusChange = status;
+      return;
+    }
+    updateStatus.mutate({ issueId: issue.id, version: issue.version, status });
+  }
+
+  function handlePromptPaste(event: ClipboardEvent) {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const hasImage =
+      items.some((item) => item.kind === "file" && item.type.startsWith("image/")) ||
+      Array.from(event.clipboardData?.files ?? []).some((file) => file.type.startsWith("image/"));
+    if (!hasImage) return;
+    const hasText = Boolean(event.clipboardData?.getData("text/plain"));
+    if (!hasText) event.preventDefault();
+    toastError(`${t("issues.addImages")} — ${t("issues.openAgentSession")}`, 4500);
+  }
+
+  function handlePromptDrop(event: DragEvent) {
+    const hasImage = Array.from(event.dataTransfer?.files ?? []).some((file) =>
+      file.type.startsWith("image/")
+    );
+    if (!hasImage) return;
+    event.preventDefault();
+    toastError(`${t("issues.addImages")} — ${t("issues.openAgentSession")}`, 4500);
   }
 
   function handleStatusFocusOut(event: FocusEvent) {
@@ -560,11 +807,37 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (statusMenuOpen && event.key === "Escape") {
+    if (event.key !== "Escape" || hasOpenModal() || sideSheetOpen || issueChangesOpen) return;
+    if (mentionOpen) {
+      mentionOpen = false;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (quickTrigger) {
+      quickTrigger = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (statusMenuOpen) {
       statusMenuOpen = false;
+      event.preventDefault();
+      event.stopPropagation();
       statusTrigger?.focus();
     }
   }
+
+  const toggleWorktree = createMutation<Issue, Error, { issueId: string; version: number; enabled: boolean }>(() => ({
+    mutationFn: (input) =>
+      api<Issue>(`/issues/${input.issueId}`, {
+        method: "PATCH",
+        body: { worktree_hint: input.enabled, expected_version: input.version }
+      }),
+    onSuccess: (updated) => {
+      onIssueChange(updated);
+    }
+  }));
 
   const updateStatus = createMutation<Issue, Error, { issueId: string; version: number; status: string }>(() => ({
     mutationFn: (input) =>
@@ -573,18 +846,52 @@
         body: { status: input.status, expected_version: input.version }
       }),
     onSuccess: (updated, input) => {
+      pendingStatusChange = null;
       onIssueChange(updated);
+      toastSuccess(`${t("issues.status")}: ${issueStatusLabel(updated.status)}`);
       queryClient.invalidateQueries({ queryKey: ["issue-comments", input.issueId] });
     }
   }));
 
-  // --- 急停 / 暂停 ---
+  // --- Emergency stop / pause ---
+  const activeRuns = $derived((runs.data?.items ?? []).filter((run) => !isTerminal(run.status)));
+  const activeAgentEntries = $derived.by(() => {
+    const result: Array<{ instance: IssueAgentInstance; run?: Run; waitingApproval: boolean }> = [];
+    for (const inst of instanceItems) {
+      const run = activeRuns.find((candidate) => candidate.issue_agent_instance_id === inst.id);
+      const waitingApproval = Boolean(run && pendingApprovals.some((a) => a.run_id === run.id));
+      if (run || inst.status === "running" || waitingApproval) {
+        result.push({ instance: inst, run, waitingApproval });
+      }
+    }
+    return result;
+  });
+
+  const stopRun = createMutation<Run, Error, { runId: string; issueId: string }>(() => ({
+    mutationFn: (input) =>
+      api<Run>(`/runs/${encodeURIComponent(input.runId)}/stop`, {
+        method: "POST",
+        body: { mode: "graceful" }
+      }),
+    onSuccess: (_item, input) => {
+      queryClient.invalidateQueries({ queryKey: ["issue-runs", input.issueId] });
+      queryClient.invalidateQueries({ queryKey: ["issue-instances", input.issueId] });
+    }
+  }));
+
   // --- SideSheet ---
   let sideSheetOpen = $state(false);
-  let sideSheetInstance = $state<IssueAgentInstance | null>(null);
+  let sideSheetInstanceId = $state("");
+  let sideSheetInstanceSnapshot = $state<IssueAgentInstance | null>(null);
+  const sideSheetInstance = $derived(
+    sideSheetInstanceId
+      ? instanceItems.find((item) => item.id === sideSheetInstanceId) ?? sideSheetInstanceSnapshot
+      : null
+  );
   let issueChangesOpen = $state(false);
   let issueChangesPanel = $state<HTMLElement>();
   let issueChangesCloseButton = $state<HTMLButtonElement>();
+  let issueChangesPreviousFocus: HTMLElement | null = null;
   let issueChangesWidth = $state(960);
   let issueLiveChangeSignal = $state<RunChangesInvalidationSignal>();
   const issueChangesTitleId = $derived(`issue-changes-title-${issue.id}`);
@@ -641,7 +948,8 @@
   }
 
   function openSideSheet(instance: IssueAgentInstance) {
-    sideSheetInstance = instance;
+    sideSheetInstanceId = instance.id;
+    sideSheetInstanceSnapshot = instance;
     sideSheetOpen = true;
   }
 
@@ -711,7 +1019,23 @@
     }
   }
 
+  function hasBlockingOverlay(ownPanel?: HTMLElement): boolean {
+    if (hasOpenModal()) return true;
+    const ownDialog = ownPanel?.closest('[role="dialog"][aria-modal="true"]');
+    for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+      if (dialog !== ownDialog && !ownDialog?.contains(dialog)) return true;
+    }
+    return false;
+  }
+
+  function isFocusableVisible(el: HTMLElement): boolean {
+    if (el.hidden || el.getAttribute("aria-hidden") === "true" || el.closest("[hidden], [inert]")) return false;
+    const style = getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden";
+  }
+
   function openIssueChanges() {
+    issueChangesPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sideSheetOpen = false;
     issueLiveChangeSignal = undefined;
     issueChangesOpen = true;
@@ -719,21 +1043,29 @@
 
   function closeIssueChanges() {
     issueChangesOpen = false;
+    const target = issueChangesPreviousFocus;
+    issueChangesPreviousFocus = null;
+    void tick().then(() => {
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    });
   }
 
   onMount(() => {
     const handleDialogKey = (event: KeyboardEvent) => {
-      if (!issueChangesOpen) return;
+      if (!issueChangesOpen || hasBlockingOverlay(issueChangesPanel)) return;
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         closeIssueChanges();
         return;
       }
       if (event.key !== "Tab") return;
-      const focusables = issueChangesPanel?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      if (!focusables?.length) return;
+      const focusables = Array.from(
+        issueChangesPanel?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      ).filter(isFocusableVisible);
+      if (!focusables.length) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (event.shiftKey && document.activeElement === first) {
@@ -752,7 +1084,7 @@
     if (!issueChangesOpen) return;
     issueChangesWidth =
       typeof window === "undefined" ? 960 : Math.min(1120, Math.max(420, window.innerWidth - 48));
-    void tick().then(() => issueChangesCloseButton?.focus());
+    void tick().then(() => issueChangesCloseButton?.focus({ preventScroll: true }));
   });
 
   $effect(() => {
@@ -786,11 +1118,13 @@
     (sendComment.variables?.issueId === issue.id ? sendComment.error : null) ??
       (updateComment.variables?.issueId === issue.id ? updateComment.error : null) ??
       (deleteComment.variables?.issueId === issue.id ? deleteComment.error : null) ??
-      (decideApproval.variables?.issueId === issue.id ? decideApproval.error : null)
+      (decideApproval.variables?.issueId === issue.id ? decideApproval.error : null) ??
+      (stopRun.variables?.issueId === issue.id ? stopRun.error : null)
   );
   const issueMutationError = $derived(
     (updateTitle.variables?.issueId === issue.id ? updateTitle.error : null) ??
-    (updateStatus.variables?.issueId === issue.id ? updateStatus.error : null)
+    (updateStatus.variables?.issueId === issue.id ? updateStatus.error : null) ??
+    (toggleWorktree.variables?.issueId === issue.id ? toggleWorktree.error : null)
   );
 
   function retryQueries() {
@@ -944,10 +1278,32 @@
             >
           </p>
           {#if issue.worktree_hint}
-            <span
-              class="rounded-full bg-warning-subtle px-2 py-0.5 text-2xs font-medium text-warning"
-              >{t("issues.worktreeEnabled")}</span
+            {#if canToggleWorktree}
+              <button
+                type="button"
+                title={t("composerTools.disableWorktreeHint")}
+                class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-accent/40 bg-accent-subtle px-2.5 py-0.5 text-2xs font-medium text-accent transition hover:border-accent disabled:opacity-50"
+                disabled={toggleWorktree.isPending}
+                onclick={() => toggleWorktree.mutate({ issueId: issue.id, version: issue.version, enabled: false })}
+              >
+                <span>{t("issues.worktreeEnabled")}</span>
+                <span aria-hidden="true" class="opacity-70">×</span>
+              </button>
+            {:else}
+              <span
+                class="rounded-full border border-accent/35 bg-accent-subtle px-2.5 py-0.5 text-2xs font-medium text-accent"
+                >{t("issues.worktreeEnabled")}</span
+              >
+            {/if}
+          {:else if canToggleWorktree}
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium text-secondary transition hover:border-accent hover:text-accent disabled:opacity-50"
+              disabled={toggleWorktree.isPending}
+              onclick={() => toggleWorktree.mutate({ issueId: issue.id, version: issue.version, enabled: true })}
             >
+              + {t("composerTools.enableWorktree")}
+            </button>
           {/if}
           <Button
             controlSize="sm" class="ml-auto max-md:ml-0"
@@ -1020,6 +1376,9 @@
                     {#if comment.status === "working"}
                       <LoaderCircle size={14} class="animate-spin" />
                       <span>{t("issues.agentWorking")}</span>
+                      {#if comment.run_id}
+                        <LiveRunStepHint runId={comment.run_id} />
+                      {/if}
                     {:else}
                       <CircleAlert size={14} />
                       <span>{t("issues.summaryMissing")}</span>
@@ -1079,6 +1438,24 @@
                           ><Bot size={12} />{t("issues.openAgentSession")}</Button
                         >
                       {/if}
+                      <button
+                        class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-surface text-muted hover:bg-surface-hover hover:text-text"
+                        type="button"
+                        title={copiedCommentKey === `text:${comment.id}` ? t("fileBrowser.copied") : t("fileBrowser.copy")}
+                        aria-label={copiedCommentKey === `text:${comment.id}` ? t("fileBrowser.copied") : t("fileBrowser.copy")}
+                        onclick={() => void copyCommentText(comment)}
+                      >
+                        {#if copiedCommentKey === `text:${comment.id}`}<Check size={12} class="text-success" />{:else}<Copy size={12} />{/if}
+                      </button>
+                      <button
+                        class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-surface text-muted hover:bg-surface-hover hover:text-text"
+                        type="button"
+                        title={copiedCommentKey === `link:${comment.id}` ? t("fileBrowser.copied") : `${t("fileBrowser.copy")} URL`}
+                        aria-label={copiedCommentKey === `link:${comment.id}` ? t("fileBrowser.copied") : `${t("fileBrowser.copy")} URL`}
+                        onclick={() => void copyCommentPermalink(comment)}
+                      >
+                        {#if copiedCommentKey === `link:${comment.id}`}<Check size={12} class="text-success" />{:else}<Link2 size={12} />{/if}
+                      </button>
                       {#if comment.author_kind === "user" && editingCommentId !== comment.id}
                         <button
                           class="inline-flex size-7 cursor-pointer items-center justify-center rounded-sm border border-border bg-surface text-muted hover:bg-surface-hover hover:text-text"
@@ -1106,11 +1483,23 @@
                   {#if editingCommentId === comment.id}
                     <div class="mt-2 grid gap-2">
                       <Textarea
+                        bind:ref={editTextarea}
                         class="min-h-[72px] resize-y"
                         aria-label={t("issues.editComment")}
                         placeholder={t("issues.editCommentPlaceholder")}
                         bind:value={editDraft}
                         oninput={() => editEpoch++}
+                        onkeydown={(event: KeyboardEvent) => {
+                          if (event.isComposing) return;
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            cancelCommentEdit();
+                          } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                            event.preventDefault();
+                            submitCommentEdit(comment);
+                          }
+                        }}
                       ></Textarea>
                       <div class="flex items-center gap-2">
                         <Button
@@ -1150,44 +1539,84 @@
     class="relative border-t border-border bg-surface px-6 py-4 max-md:px-4"
     onsubmit={submitComment}
   >
-    <div class="mx-auto grid w-full max-w-[920px] gap-3">
+    <div class="mx-auto grid w-full min-w-0 max-w-[920px] gap-3">
       {#if composerError}<div data-testid="issue-composer-error"><ErrorNotice error={composerError} /></div>{/if}
       {#if pendingApprovals.length}
-        <section class="grid gap-2" aria-label={t("issues.pendingActions")}>
+        <section class="grid min-w-0 gap-2" aria-label={t("issues.pendingActions")}>
           {#each pendingApprovals as item (item.id)}
+            {@const cwd = approvalCwd(item)}
             <div
-              class="flex items-center gap-3 rounded-md border border-warning/35 bg-warning-subtle px-4 py-3 shadow-[0_4px_18px_var(--color-shadow)]"
+              class="flex min-w-0 items-start gap-3 overflow-hidden rounded-md border border-warning/35 bg-warning-subtle px-4 py-3 shadow-[0_4px_18px_var(--color-shadow)]"
             >
               <span
-                class="grid size-8 shrink-0 place-items-center rounded-full bg-warning/15 text-warning"
+                class="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-warning/15 text-warning"
                 ><CircleAlert size={16} /></span
               >
-              <span class="min-w-0 flex-1">
-                <strong class="block text-xs"
-                  >{t("issues.agentRequestsAction", { agent: approvalAgentName(item) })}</strong
-                >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <strong class="text-xs"
+                    >{t("issues.agentRequestsAction", { agent: approvalAgentName(item) })}</strong
+                  >
+                  <span class="rounded border border-warning/35 bg-surface/70 px-1.5 py-0.5 font-mono text-[10px] text-warning">{item.action_kind}</span>
+                </div>
                 <code
-                  class="mt-1 block truncate text-2xs text-secondary"
-                  title={approvalSummary(item)}>{approvalSummary(item)}</code
+                  class="mt-1 block max-h-24 overflow-y-auto whitespace-pre-wrap break-all font-mono text-2xs leading-relaxed text-secondary"
+                  >{approvalSummary(item)}</code
                 >
-              </span>
-              <Button controlSize="sm"
-                type="button"
-                disabled={decideApproval.isPending}
-                onclick={() => decideApproval.mutate({ item, decision: "denied", issueId: issue.id })}
-              >
-                <X size={13} />{t("issues.denyAction")}
-              </Button>
-              <Button variant="primary" controlSize="sm"
-                type="button"
-                disabled={decideApproval.isPending}
-                onclick={() => decideApproval.mutate({ item, decision: "approved", issueId: issue.id })}
-              >
-                <Check size={13} />{t("issues.allowAction")}
-              </Button>
+                {#if cwd}
+                  <span class="mt-0.5 block truncate font-mono text-[11px] text-muted" title={cwd}>{cwd}</span>
+                {/if}
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                <Button controlSize="sm"
+                  type="button"
+                  disabled={decideApproval.isPending}
+                  onclick={() => decideApproval.mutate({ item, decision: "denied", issueId: issue.id })}
+                >
+                  <X size={13} />{t("issues.denyAction")}
+                </Button>
+                <Button variant="primary" controlSize="sm"
+                  type="button"
+                  disabled={decideApproval.isPending}
+                  onclick={() => decideApproval.mutate({ item, decision: "approved", issueId: issue.id })}
+                >
+                  <Check size={13} />{t("issues.allowAction")}
+                </Button>
+              </div>
             </div>
           {/each}
         </section>
+      {/if}
+
+      {#if activeAgentEntries.length}
+        <div class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2" data-testid="active-agents-strip">
+          {#each activeAgentEntries as entry (entry.instance.id)}
+            <div class="flex min-w-0 items-center gap-2 rounded-sm border border-border bg-surface px-2.5 py-1 text-2xs">
+              <span class="size-2 shrink-0 animate-pulse rounded-full {entry.waitingApproval ? 'bg-warning' : 'bg-accent'}"></span>
+              <span class="max-w-44 truncate font-medium text-text">{sessionLabel(entry.instance)}</span>
+              <span class="text-muted">{entry.waitingApproval ? t("issues.waitingApproval") : t("issues.agentWorking")}</span>
+              <Button
+                controlSize="sm"
+                variant="ghost"
+                type="button"
+                onclick={() => openSideSheet(entry.instance)}
+              >
+                {t("issues.openAgentSession")}
+              </Button>
+              {#if entry.run}
+                <Button
+                  controlSize="sm"
+                  variant="danger"
+                  type="button"
+                  disabled={stopRun.isPending && stopRun.variables?.runId === entry.run.id}
+                  onclick={() => entry.run && stopRun.mutate({ runId: entry.run.id, issueId: issue.id })}
+                >
+                  <Square size={11} />{t("issues.stop")}
+                </Button>
+              {/if}
+            </div>
+          {/each}
+        </div>
       {/if}
 
       {#if participantAgents.length}
@@ -1208,30 +1637,74 @@
         </div>
       {/if}
 
-      {#if mentionOpen && mentionCandidates.length}
+      {#if mentionOpen}
         <div
+          bind:this={mentionPopoverEl}
+          aria-label={t("composerTools.chipAgent")}
           class="absolute bottom-[calc(100%+4px)] z-20 max-h-52 w-[560px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-raised"
         >
-          {#each mentionCandidates as agent, index (agent.id)}
-            <div class="flex items-center gap-1">
+          {#if mentionCandidates.length}
+            {#each mentionCandidates as agent, index (agent.id)}
+              <div class="flex items-center gap-1">
+              <button
+                class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-left text-xs {index ===
+                mentionActiveIndex
+                  ? 'bg-surface-hover text-text'
+                  : 'text-secondary'} hover:bg-surface-hover"
+                type="button"
+                onmouseenter={() => (mentionActiveIndex = index)}
+                onclick={() => insertMention(agent)}
+                data-agent-id={agent.id}
+              >
+                <Bot size={13} class="text-muted" /><span class="min-w-0 flex-1 truncate">{agent.name}</span>
+                {#if agents.filter((item) => item.name === agent.name).length > 1}
+                  <small class="max-w-28 truncate text-muted" title={agent.id}>{agent.id}</small>
+                {/if}
+              </button>
+              <Button controlSize="sm" disabled={commentSubmitting || sendComment.isPending || (composerMode === "work_items" && workItems.length > maximumIssueWorkItems - 2)} aria-label={t("issueWork.multiple", { agent: agent.name })} onclick={() => enterWorkMode([agent.id], true)}>{t("issueWork.multipleShort")}</Button>
+              </div>
+            {/each}
+          {:else}
             <button
-              class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-left text-xs {index ===
-              mentionActiveIndex
-                ? 'bg-surface-hover text-text'
-                : 'text-secondary'} hover:bg-surface-hover"
               type="button"
-              onmouseenter={() => (mentionActiveIndex = index)}
-              onclick={() => insertMention(agent)}
-              data-agent-id={agent.id}
+              disabled
+              aria-disabled="true"
+              class="flex w-full cursor-not-allowed items-center gap-2 rounded-sm border-0 bg-transparent px-2.5 py-2 text-left text-xs text-muted opacity-75"
             >
-              <Bot size={13} class="text-muted" /><span class="min-w-0 flex-1 truncate">{agent.name}</span>
-              {#if agents.filter((item) => item.name === agent.name).length > 1}
-                <small class="max-w-28 truncate text-muted" title={agent.id}>{agent.id}</small>
-              {/if}
+              <Bot size={13} class="shrink-0 text-muted" />
+              <span>{agents.some(canMentionAgent) ? t("search.noResults") : t("composerTools.noConfiguredAgents")}</span>
             </button>
-            <Button controlSize="sm" disabled={commentSubmitting || sendComment.isPending || (composerMode === "work_items" && workItems.length > maximumIssueWorkItems - 2)} aria-label={t("issueWork.multiple", { agent: agent.name })} onclick={() => enterWorkMode([agent.id], true)}>{t("issueWork.multipleShort")}</Button>
-            </div>
-          {/each}
+          {/if}
+        </div>
+      {/if}
+
+      {#if !mentionOpen}
+        <ComposerQuickPicker
+          bind:this={quickPicker}
+          {projectId}
+          issueId={issue.id}
+          agentRevisionId={singleMentionedAgent?.current_revision_id ?? ""}
+          skillsUnsupported={singleAgentSkillsUnsupported}
+          trigger={quickTrigger}
+          onSelect={applyQuickPickerSelection}
+          onClose={() => (quickTrigger = null)}
+        />
+      {/if}
+
+      {#if issue.status !== "open"}
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2 text-xs text-secondary" role="status">
+          <span class="inline-flex items-center gap-2">
+            {#if issue.status === "resolved"}<CheckCircle2 size={14} class="shrink-0 text-accent" />{:else}<XCircle size={14} class="shrink-0 text-muted" />{/if}
+            <span>{statusDescription(issue.status)}</span>
+          </span>
+          <Button
+            type="button"
+            controlSize="sm"
+            loading={updateStatus.isPending}
+            onclick={() => selectStatus("open")}
+          >
+            {t("issues.statusOpen")}
+          </Button>
         </div>
       {/if}
 
@@ -1243,33 +1716,42 @@
         placeholder={t("issues.commentPlaceholder")}
         rows={3}
         oninput={handlePromptInput}
+        onpaste={handlePromptPaste}
+        ondragover={(event) => {
+          if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) event.preventDefault();
+        }}
+        ondrop={handlePromptDrop}
         onclick={(event) => updateMentionQuery(event.currentTarget)}
         onkeyup={(event) => {
           if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) updateMentionQuery(event.currentTarget);
         }}
         onkeydown={(event: KeyboardEvent) => {
           if (event.isComposing) return;
-          if (mentionOpen && mentionCandidates.length) {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              mentionActiveIndex = (mentionActiveIndex + 1) % mentionCandidates.length;
-              return;
-            }
-            if (event.key === "ArrowUp") {
-              event.preventDefault();
-              mentionActiveIndex =
-                (mentionActiveIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
-              return;
-            }
-            if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
-              event.preventDefault();
-              insertMention(mentionCandidates[mentionActiveIndex]);
-              return;
-            }
+          if (!mentionOpen && quickTrigger && quickPicker?.handleKeyDown(event)) return;
+          if (mentionOpen) {
             if (event.key === "Escape") {
               event.preventDefault();
+              event.stopPropagation();
               mentionOpen = false;
               return;
+            }
+            if (mentionCandidates.length) {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                mentionActiveIndex = (mentionActiveIndex + 1) % mentionCandidates.length;
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                mentionActiveIndex =
+                  (mentionActiveIndex - 1 + mentionCandidates.length) % mentionCandidates.length;
+                return;
+              }
+              if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+                event.preventDefault();
+                insertMention(mentionCandidates[mentionActiveIndex]);
+                return;
+              }
             }
           }
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -1278,17 +1760,47 @@
           }
         }}></Textarea>
       {#if composerMode === "work_items"}
+        {#if workModeSwitchBanner}
+          <div class="flex items-center gap-2 rounded-md border border-accent/30 bg-accent-subtle/60 px-3 py-2 text-xs text-text" role="status">
+            <Info size={14} class="shrink-0 text-accent" aria-hidden="true" />
+            <span class="min-w-0 flex-1"><strong>{t("issueWork.title")}</strong> · {t("issueWork.background")}</span>
+            <Button type="button" variant="ghost" icon controlSize="sm" aria-label={t("common.close")} onclick={() => (workModeSwitchBanner = false)}>
+              <X size={13} />
+            </Button>
+          </div>
+        {/if}
         <IssueWorkComposer issueId={issue.id} input={prompt} {agents} {services} items={workItems} plannedInput={workPlanInput}
-          validation={workValidation} submitting={commentSubmitting || sendComment.isPending}
+          validation={workValidation} submitting={commentSubmitting || sendComment.isPending} submitAttempted={workSubmitAttempted}
           onChange={(items, plannedInput) => { workItems = items; workPlanInput = plannedInput; savePrompt(); }}
           onCancel={cancelWorkMode} onPlanningChange={(pending) => workPlanning = pending} />
       {/if}
-      <div class="flex flex-wrap items-center gap-3 text-2xs text-muted">
-        <span>{composerMode === "work_items" ? t("issueWork.executionCounts", { immediate: immediateWorkCount, waiting: workItems.length - immediateWorkCount }) : t("issues.mentionHint")}</span>
+      <div class="flex flex-wrap items-center gap-2 text-2xs text-muted">
+        {#if composerMode === "work_items"}
+          <span>{t("issueWork.executionCounts", { immediate: immediateWorkCount, waiting: workItems.length - immediateWorkCount })}</span>
+        {:else}
+          <span class="max-sm:hidden">{t("issues.mentionHint")}</span>
+          <div class="inline-flex items-center gap-1">
+            <button type="button" class="cursor-pointer rounded border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-secondary hover:border-accent hover:text-text" onclick={() => insertSigilAtCaret("@")}>@ {t("composerTools.chipAgent")}</button>
+            <button type="button" class="cursor-pointer rounded border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-secondary hover:border-accent hover:text-text" onclick={() => insertSigilAtCaret("#")}># {t("composerTools.chipFile")}</button>
+            <button type="button" class="cursor-pointer rounded border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-secondary hover:border-accent hover:text-text" onclick={() => insertSigilAtCaret("/")}>/ {t("composerTools.chipSkill")}</button>
+          </div>
+        {/if}
+        <button
+          type="button"
+          aria-pressed={commentPlanMode}
+          title={t("composerTools.planModeHint")}
+          class="inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors {commentPlanMode ? 'border-accent/45 bg-accent-subtle text-accent' : 'border-border bg-surface-subtle text-secondary hover:border-accent hover:text-text'}"
+          onclick={() => (commentPlanMode = !commentPlanMode)}
+        >
+          {t("composerTools.planMode")}
+        </button>
+        {#if commentPlanMode && composerMode !== "work_items" && draftMentionedAgentIds.length === 0}
+          <span class="text-[11px] text-warning">{t("composerTools.planNeedsMention")}</span>
+        {/if}
         <Button type="submit" variant="primary" class="ml-auto"
           disabled={(composerMode === "work_items" ? Boolean(workValidation) || workPlanStale || workPlanning : !prompt.trim()) || commentSubmitting || sendComment.isPending}
         >
-          <Send size={14} />{composerMode === "work_items" ? t("issueWork.send", { count: workItems.length }) : t("issues.send")}
+          <Send size={14} />{composerMode === "work_items" ? t("issueWork.send", { count: workItems.length }) : commentPlanMode && draftMentionedAgentIds.length > 0 ? t("composerTools.sendPlan") : t("issues.send")}
         </Button>
       </div>
     </div>
@@ -1303,6 +1815,7 @@
     {repositories}
     instance={sideSheetInstance}
     agentName={agentName(sideSheetInstance.agent_id)}
+    skillsUnsupported={agentSkillsUnsupported(agents.find((a) => a.id === sideSheetInstance?.agent_id))}
     sessionLabel={sessionLabel(sideSheetInstance)}
     focusRunId={searchFocus.runId}
     focusEntryAnchor={searchFocus.entryAnchor}
@@ -1351,6 +1864,13 @@
           onclick={closeIssueChanges}><X size={16} /></button
         >
       </header>
+      <GitBranchToolbar
+        {projectId}
+        issueIdProp={issue.id}
+        onMutated={() => {
+          void queryClient.invalidateQueries({ queryKey: ["issue-runs", issue.id] });
+        }}
+      />
       <div class="flex min-h-0 min-w-0 flex-1">
         <AgentRunChanges
           scopeId={issue.id}
@@ -1364,4 +1884,40 @@
       </div>
     </aside>
   </div>
+{/if}
+
+{#if pendingDeleteComment}
+  <ConfirmDialog
+    title={t("issues.deleteComment")}
+    description={t("common.confirmDelete")}
+    confirmLabel={t("common.delete")}
+    busy={deleteComment.isPending}
+    error={deleteComment.error}
+    onConfirm={confirmCommentDelete}
+    onCancel={() => {
+      if (deleteComment.isPending) return;
+      deleteComment.reset();
+      pendingDeleteComment = null;
+    }}
+  />
+{/if}
+
+{#if pendingStatusChange}
+  <ConfirmDialog
+    title={t("issues.changeStatus")}
+    description={`${statusDescription(pendingStatusChange)} (${activeAgentEntries.length} · ${t("issues.agentWorking")})`}
+    confirmLabel={issueStatusLabel(pendingStatusChange)}
+    danger={pendingStatusChange === "closed"}
+    busy={updateStatus.isPending}
+    error={updateStatus.error}
+    onConfirm={() => {
+      if (!pendingStatusChange || updateStatus.isPending) return;
+      updateStatus.mutate({ issueId: issue.id, version: issue.version, status: pendingStatusChange });
+    }}
+    onCancel={() => {
+      if (updateStatus.isPending) return;
+      updateStatus.reset();
+      pendingStatusChange = null;
+    }}
+  />
 {/if}

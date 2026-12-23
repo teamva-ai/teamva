@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Checkbox, Input, Select, Textarea, Field, FieldGroup } from "../ui";
+  import { Button, Checkbox, Input, Select, Textarea, Field, FieldGroup } from "../ui";
+  import { Check, Copy } from "lucide-svelte";
   import { onMount, onDestroy, untrack } from "svelte";
   import { api } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
@@ -12,6 +13,7 @@
   import { useConsole } from "../pages/shared.svelte";
   import MarkdownEditor from "./MarkdownEditor.svelte";
   import ErrorNotice from "./ErrorNotice.svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
   let {
     note,
     onSaved,
@@ -33,11 +35,26 @@
   let active = true;
   let source = $state(false),
     saving = $state(false),
+    copied = $state(false),
+    confirmReload = $state(false),
     error = $state<unknown>(null),
     savedRevision = $state(initial.version);
   let wysiwyg = $state<{ getMarkdown: () => string }>();
   let shell: HTMLElement;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const charCount = $derived(markdown.length);
+  const wordCount = $derived.by(() => {
+    const trimmed = markdown.trim();
+    if (!trimmed) return 0;
+    const cjk = (trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length;
+    const latin = trimmed
+      .replace(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean).length;
+    return cjk + latin;
+  });
   const snapshot = (): InspirationDraft => ({
     title: title.trim(),
     titleRevision,
@@ -116,6 +133,19 @@
     source = !source;
     if (queue.dirty(snapshot())) schedule();
   }
+  async function copyMarkdown() {
+    const content = source ? markdown : (wysiwyg?.getMarkdown() ?? markdown);
+    try {
+      await navigator.clipboard.writeText(content);
+      copied = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copied = false;
+      }, 1500);
+    } catch {
+      // Ignore clipboard failures in restricted contexts.
+    }
+  }
   async function exportMarkdown() {
     try {
       await flush();
@@ -162,6 +192,7 @@
     active = false;
     queue.stop();
     if (timer) clearTimeout(timer);
+    if (copyTimer) clearTimeout(copyTimer);
   });
 </script>
 
@@ -196,36 +227,45 @@
       >{/snippet}
     </FieldGroup>
     <div class="flex flex-wrap items-center gap-2 text-xs">
-      <button
+      <Button
+        controlSize="sm"
         type="button"
-        class="rounded border border-border px-3 py-2"
         aria-pressed={source}
         onclick={toggleSource}
-        >{source ? t("inspirations.visual") : t("inspirations.source")}</button
-      ><button type="button" class="rounded border border-border px-3 py-2" onclick={exportMarkdown}
-        >{t("inspirations.export")}</button
+        >{source ? t("inspirations.visual") : t("inspirations.source")}</Button
+      ><Button controlSize="sm" type="button" onclick={copyMarkdown}>
+        {#if copied}<Check size={13} aria-hidden="true" />{t("common.copied")}{:else}<Copy size={13} aria-hidden="true" />{t("fileBrowser.copy")} Markdown{/if}
+      </Button><Button controlSize="sm" type="button" onclick={exportMarkdown}
+        >{t("inspirations.export")}</Button
       ><span class="ml-auto text-muted" role="status"
         >{saving
           ? t("inspirations.saving")
           : dirty
             ? t("inspirations.unsaved")
             : t("inspirations.saved")}</span
-      ><button
+      ><Button
+        variant="primary"
+        controlSize="sm"
         type="button"
-        class="rounded border border-control-border bg-control px-3 py-2 text-control-text hover:bg-control-hover disabled:opacity-50"
+        loading={saving}
         disabled={saving || !dirty}
         onclick={() => {
           void flush().catch(() => {});
-        }}>{t("common.save")}</button
+        }}>{t("common.save")}</Button
       >
     </div>
-    {#if error}<ErrorNotice {error} /><button
+    {#if error}<ErrorNotice {error} /><div><Button
+        variant="ghost"
+        controlSize="sm"
         type="button"
-        class="text-left text-xs text-accent underline"
+        class="text-accent underline"
         onclick={() => {
-          if (!queue.dirty(snapshot()) || window.confirm(t("inspirations.discard"))) onReload();
-        }}>{t("inspirations.reload")}</button
-      >{/if}
+          if (queue.dirty(snapshot())) {
+            confirmReload = true;
+          } else {
+            onReload();
+          }
+        }}>{t("inspirations.reload")}</Button></div>{/if}
   </div>
   <div class="min-h-0 flex-1 overflow-auto" data-inspiration-editor={initial.id}>
     {#if source}<Textarea
@@ -235,5 +275,23 @@
         oninput={schedule}></Textarea>
     {:else}<MarkdownEditor bind:this={wysiwyg} initial={markdown} onChange={changed} />{/if}
   </div>
-  <p class="border-t border-border px-4 py-2 text-2xs text-muted">{t("inspirations.formatHint")}</p>
+  <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-2xs text-muted">
+    <span>{t("inspirations.formatHint")}</span>
+    <span class="shrink-0 tabular-nums">{wordCount} · {charCount}</span>
+  </div>
 </section>
+
+{#if confirmReload}
+  <ConfirmDialog
+    title={t("inspirations.reload")}
+    description={t("inspirations.discard")}
+    confirmLabel={t("inspirations.reload")}
+    onConfirm={() => {
+      confirmReload = false;
+      onReload();
+    }}
+    onCancel={() => {
+      confirmReload = false;
+    }}
+  />
+{/if}

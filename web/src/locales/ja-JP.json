@@ -17,7 +17,9 @@
     "darkMode": "ダークモード",
     "lightMode": "ライトモード",
     "confirmDelete": "削除しますか？この操作は元に戻せません。",
-    "unsavedChanges": "未保存の変更があります。このまま移動しますか？"
+    "unsavedChanges": "未保存の変更があります。このまま移動しますか？",
+    "error": "エラー",
+    "empty": "なし"
   },
   "status": {
     "idle": "アイドル",
@@ -125,7 +127,8 @@
     "recentActivity": "最近の更新",
     "title": "概要",
     "noProjectNote": "プロジェクトの備考はありません",
-    "newIssue": "新しいタスク"
+    "newIssue": "新しいタスク",
+    "openTasks": "未完了タスク"
   },
   "resources": {
     "notFound": "このプロジェクトにリソースが見つかりません",
@@ -141,6 +144,8 @@
     "path": "パス",
     "status": "ステータス",
     "updatedAt": "新着情報",
+    "browse": "参照",
+    "operations": "操作",
     "open": "オープン",
     "openWith": "コードディレクトリを開く",
     "openCodeDirectory": "ローカルアプリでコードディレクトリを開く",
@@ -532,7 +537,41 @@
     "computerUseInstalled": "open-computer-use {{version}} をインストール済み",
     "computerUseInstallHint": "未インストールの場合は上からインストールしてください。インストール後、open-computer-use がアクセシビリティと画面収録の許可を求めます。",
     "computerUseInstalling": "インストール中…",
-    "computerUseNotInstalled": "open-computer-use は未インストールです"
+    "computerUseNotInstalled": "open-computer-use は未インストールです",
+    "approvalMode": "コマンド・ツール承認",
+    "approvalModeHint": "エージェントがコマンド実行やファイル編集を行う前に承認を求めるかを設定します",
+    "approvalFullAccess": "フルアクセス（既定）",
+    "approvalAutoEdits": "編集を自動許可、コマンドは承認",
+    "approvalSupervised": "手動承認（編集・コマンドとも確認）",
+    "relayTab": "E2E リレー",
+    "relayTitle": "E2E 暗号化リレー（外部アクセス）",
+    "relayDesc": "セルフホストの Rust ブラインドリレー（relay/）経由でローカル Teamva に接続します。E2E 暗号化（X25519 + PSK + AES-256-GCM）はクライアントとホスト間でのみ復号されます。",
+    "relayStatusLabel": "状態：",
+    "relayStatusConnected": "接続済み",
+    "relayStatusReconnecting": "再接続中…",
+    "relayStatusDisabled": "無効",
+    "relayEnableToggle": "E2E 暗号化リレーを有効にする",
+    "relayUrl": "公開リレー URL",
+    "relayUrlHint": "wss://、ws://、https://、http:// に対応",
+    "relayTunnelId": "トンネル ID",
+    "relayTunnelIdHint": "4〜64 文字：英数字、- または _",
+    "relayHostToken": "ホスト登録トークン（任意）",
+    "relayHostTokenHint": "リレーが --token で起動されている場合のみ必要；空欄で維持",
+    "relayPassphrase": "E2E ペアリングパスフレーズ",
+    "relayPassphraseHint": "8 文字以上；ローカルに 0600 で保存されリレーには送信されません",
+    "relayKeepSecret": "設定済み；空欄で維持",
+    "relaySave": "リレー設定を保存",
+    "relaySavedEnabled": "保存して E2E リレートンネルを開始しました",
+    "relaySavedDisabled": "E2E リレーを無効にしました",
+    "relayClientCmdTitle": "ネイティブローカルプロキシコマンド（不正 CA MITM 耐性）",
+    "relayBrowserUrlTitle": "ブラウザ直接接続 URL（リレーの --web-dir が必要）",
+    "relayCopy": "コピー",
+    "relayCopied": "コピー済み",
+    "relayConnectTitle": "E2E 暗号化リレー経由で接続",
+    "relayConnectDesc": "ローカル Teamva ホストと WebCrypto（X25519 + PSK + AES-256-GCM）の E2E 暗号化トンネルを確立します。",
+    "relayConnectAction": "接続してワークベンチを開く",
+    "relayConnecting": "認証中…",
+    "relayMissingFields": "リレー URL、トンネル ID、パスフレーズを入力してください"
   },
   "logs": {
     "title": "ログ",
@@ -556,6 +595,20 @@
   "audit": {
     "user": {
       "preferences_updated": "ユーザー設定の更新"
+    },
+    "programming_tool": {
+      "executable_updated": "コーディングツールの実行ファイルパスを更新"
+    },
+    "relay": {
+      "updated": "E2E リレー設定を更新"
+    },
+    "git": {
+      "committed": "Git 変更をコミット",
+      "worktree_merged": "分離ブランチをマージ",
+      "pr_created": "Pull Request を作成"
+    },
+    "checkpoint": {
+      "rolled_back": "チェックポイントへロールバック"
     }
   },
   "errors": {
@@ -644,10 +697,10 @@
     "disabled": "バリアフリー",
     "edit": "編集",
     "deleteAgent": "エージェントの削除",
-    "deleteConfirm": "エージェント \"{name}\" を削除しますか?",
+    "deleteConfirm": "エージェント \"{{name}}\" を削除しますか?",
     "needComputerTitle": "コンピューターを選択",
-    "permissionProvider": "フォロープロバイダ",
-    "permissionModeHint": "ツールの承認は、ネイティブCodex / OpenCodeポリシーに従います。プロバイダが直接実行され、プロバイダが実行したときにのみタスクが要求されます。",
+    "permissionProvider": "グローバル承認モードに従う",
+    "permissionModeHint": "Codex、OpenCode、Antigravity はトップバーおよび設定の承認モード（自動 / 編集許可 / 手動確認）に従い、確認が必要な操作はタスク内で承認カードを表示します。",
     "softwareLockedHint": "作成後は変更できません。ソフトウェアを変更する場合は新しい Agent を作成してください。",
     "unsaved": "未保存の変更"
   },
@@ -683,6 +736,8 @@
     "supportedList": "サポートされているコーディングツール",
     "codexDesc": "OpenAIのローカルコーディングエージェント",
     "openCodeDesc": "ランタイム同梱のオープンソースローカルコーディングエージェント",
+    "antigravityDesc": "Google DeepMind のローカルコーディングエージェント（Antigravity CLI）",
+    "piDesc": "軽量オープンソースのターミナルコーディングエージェント（Pi CLI）",
     "columns": {
       "tool": "コーディングツール",
       "status": "ステータス/接続",
@@ -730,6 +785,20 @@
         "health": "OpenCode サービスのヘルスチェック",
         "authentication": "Provider 接続の確認",
         "models": "利用可能なモデルの取得"
+      },
+      "antigravity": {
+        "executable": "Antigravity CLI 実行ファイルの検索",
+        "version": "Antigravity のバージョン取得",
+        "server": "Antigravity ACP サービスの確認",
+        "authentication": "Antigravity ログイン状態の確認",
+        "models": "利用可能なモデルの取得"
+      },
+      "pi": {
+        "executable": "Pi 実行ファイルの検索",
+        "version": "Pi のバージョン取得",
+        "server": "Pi RPC ランタイムの確認",
+        "authentication": "モデルプロバイダー認証情報の確認",
+        "models": "利用可能なモデルの取得"
       }
     },
     "runtimeTitle": "コーディングツールのランタイム",
@@ -749,6 +818,9 @@
     "executableUnavailable": "このランタイムは外部実行ファイルの指定に対応していません。"
   },
   "issues": {
+    "waitingApproval": "承認待ち",
+    "toolArgs": "引数",
+    "toolOutput": "結果",
     "draftAttachmentsLimit": "会話下書きの画像メモリ上限に達しました。他の会話の未送信画像を削除して再試行してください。",
     "noPendingApprovals": "承認待ちの操作はありません",
     "summaryMissing": "Agent は公開のまとめを投稿していません。セッションを開いて実行結果を確認してください。",
@@ -761,11 +833,11 @@
     "titleField": "タイトル",
     "editTitle": "タスクのタイトルを編集",
     "descriptionField": "コンテンツ",
-    "createWorktree": "ジットワークツリーのヒント",
-    "worktreeDesc": "チェックすると、エージェントは、リポジトリに触れてコメントでそのパスを報告する前に、専用のGitワークツリーを作成するように求められます。",
-    "worktreeHint": "プロジェクトにはGitコードディレクトリがあります。",
+    "createWorktree": "独立した Git 分離ブランチ（Worktree）を使用",
+    "worktreeDesc": "このタスク専用の Git Worktree ブランチを自動作成し、複数タスクの並行編集が干渉しないようにします。完了後は変更パネルからマージや PR 作成が可能です。",
+    "worktreeHint": "Git リポジトリ連携済み — 分離 Worktree ブランチを有効化できます",
     "worktreeDisabledHint": "少なくとも 1 つの Git コード ディレクトリを埋め込むと、これを有効にします。",
-    "worktreeEnabled": "ジットワークツリーのヒントが有効",
+    "worktreeEnabled": "Git 分離ブランチ有効",
     "count": "{{count}}タスク",
     "listLabel": "タスクリスト",
     "noIssues": "タスクはまだありません",

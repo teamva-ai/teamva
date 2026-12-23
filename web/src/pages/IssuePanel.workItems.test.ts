@@ -60,7 +60,7 @@ describe("work assignment entry and execution boundary", () => {
     await fireEvent.input(textbox(), { target: { value: "@Builder @Rev" } });
     if (method === "click") await fireEvent.click(screen.getByRole("button", { name: "Reviewer" }));
     else await fireEvent.keyDown(textbox(), { key: "Enter" });
-    expect(textbox()).toHaveValue("@Builder @Rev");
+    expect(textbox()).toHaveValue("@Builder");
     expect(within(editor()).getAllByLabelText(t("issueWork.owner")).map((element) => (element as HTMLSelectElement).value)).toEqual(["builder", "reviewer"]);
     expect(posts).toEqual([]);
   });

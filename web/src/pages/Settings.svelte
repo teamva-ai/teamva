@@ -1,21 +1,29 @@
 <script lang="ts">
   import { Button, Input, Select, Switch, FieldGroup } from "../ui";
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import ThemeCard from "../ui/ThemeCard.svelte";
   import { APPEARANCE_PRESETS, appearanceTokens, normalizeAppearance, type AppearancePalette } from "../lib/appearanceThemes";
   import { applyTheme, createThemePreview, resolveTheme } from "../lib/theme";
   import { createSettingsAutoSave, type AutoSaveStatus } from "../lib/settingsAutoSave";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
   import {
+    Check,
     Copy,
     Download,
     Eye,
     EyeOff,
     LoaderCircle,
     MonitorCheck,
-    Wifi
+    RotateCcw,
+    Wifi,
+    X
   } from "lucide-svelte";
   import { applyLocale, LOCALE_OPTIONS, t } from "../lib/i18n.svelte";
+  import {
+    desktopNotificationsEnabled,
+    notificationsSupported,
+    setDesktopNotificationsEnabled
+  } from "../lib/notifications";
   import { api, APIError } from "../lib/api";
   import { queryClient } from "../lib/query";
   import ErrorNotice from "../components/ErrorNotice.svelte";
@@ -26,9 +34,39 @@
   import Logs from "./Logs.svelte";
   import ProgrammingToolsPanel from "../components/ProgrammingToolsPanel.svelte";
   import ProviderRuntimeSettings from "../components/ProviderRuntimeSettings.svelte";
+  import RelaySettingsPanel from "../components/RelaySettingsPanel.svelte";
   import { location, navigate, registerNavigationGuard, setQueryParam } from "../lib/router.svelte";
   import { requestOnboarding } from "../lib/onboardingOverlay.svelte";
+  import { toastError, toastSuccess } from "../lib/toast.svelte";
   const activeTab = $derived(new URLSearchParams(location.search).get("tab") ?? "general");
+  const settingsTabs = ["general", "cli", "relay", "logs"] as const;
+  function handleSettingsTabKeydown(event: KeyboardEvent) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const current = settingsTabs.indexOf(
+      (settingsTabs.includes(activeTab as (typeof settingsTabs)[number])
+        ? activeTab
+        : "general") as (typeof settingsTabs)[number]
+    );
+    const nextIndex =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? settingsTabs.length - 1
+          : (current + (event.key === "ArrowLeft" ? -1 : 1) + settingsTabs.length) %
+            settingsTabs.length;
+    const next = settingsTabs[nextIndex];
+    setQueryParam("tab", next === "general" ? null : next);
+    document.getElementById(`settings-tab-${next}`)?.focus();
+  }
+  let desktopNotifyOn = $state(desktopNotificationsEnabled());
+  let desktopNotifyDenied = $state(false);
+  async function toggleDesktopNotifications(next: boolean) {
+    desktopNotifyDenied = false;
+    const enabled = await setDesktopNotificationsEnabled(next);
+    desktopNotifyOn = enabled;
+    if (next && !enabled) desktopNotifyDenied = true;
+  }
   import type {
     Computer,
     ComputerUseInstallResult,
@@ -43,6 +81,7 @@
   const computer = $derived(context.computer);
   let preferenceLocale = $state(context.preferences.locale);
   let preferenceTheme = $state(context.preferences.theme);
+  let preferenceApprovalMode = $state(context.preferences.approval_mode ?? "full_access");
   let preferenceAppearance = $state(normalizeAppearance(context.preferences.appearance));
   const preview = createThemePreview();
   $effect(() => { preview.update(preferenceTheme, preferenceAppearance); });
@@ -62,9 +101,23 @@
   let preferenceRefreshError: unknown = $state(null);
   let leavingNotice = $state(false);
   let baseline: UserPreferences = context.preferences;
-  type PreferenceIntent = Pick<UserPreferences, "locale" | "theme"> & { palette: AppearancePalette; accent: string | undefined; background: string | undefined; control: string | undefined };
+  type PreferenceIntent = Pick<UserPreferences, "locale" | "theme"> & {
+    approval_mode: NonNullable<UserPreferences["approval_mode"]>;
+    palette: AppearancePalette;
+    accent: string | undefined;
+    background: string | undefined;
+    control: string | undefined;
+  };
   type ColorKey = "accent" | "background" | "control";
   let colorDraft = $state<Partial<Record<ColorKey, string>>>({});
+  let hexDraft = $state<Partial<Record<ColorKey, string>>>({});
+  let hexError = $state<Partial<Record<ColorKey, boolean>>>({});
+  const contrastAdjusted = $derived(
+    (Boolean(preferenceAppearance.background) &&
+      preferenceAppearance.background !== currentTokens.canvas) ||
+      (Boolean(preferenceAppearance.accent) &&
+        preferenceAppearance.accent !== currentTokens.accentText)
+  );
   let preferenceIntent: Partial<PreferenceIntent> = {};
   function appearanceWithIntent(intent: Partial<PreferenceIntent>, base = baseline) {
     const appearance = { ...normalizeAppearance(base.appearance) };
@@ -79,6 +132,7 @@
       const patch: UserPreferencesPatch = {};
       if ("locale" in intent) patch.locale = intent.locale;
       if ("theme" in intent) patch.theme = intent.theme;
+      if ("approval_mode" in intent) patch.approval_mode = intent.approval_mode;
       if (["palette", "accent", "background", "control"].some((key) => key in intent)) patch.appearance = appearanceWithIntent(intent);
       return context.updatePreferences(patch);
     },
@@ -87,6 +141,7 @@
       preferenceIntent = intent;
       preferenceLocale = intent.locale ?? baseline.locale;
       preferenceTheme = intent.theme ?? baseline.theme;
+      preferenceApprovalMode = intent.approval_mode ?? baseline.approval_mode ?? "full_access";
       preferenceAppearance = normalizeAppearance({ ...appearanceWithIntent(intent), ...colorDraft });
       preferenceStatus = status;
       preferenceError = error;
@@ -103,6 +158,49 @@
     // than a debounce. Preview only: no PATCH/version/audit record until commit.
     colorDraft = { ...colorDraft, [key]: value };
     preferenceQueue.sync();
+  }
+  function normalizeHex(raw: string): string | null {
+    const trimmed = raw.trim();
+    const withHash = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+    return /^#[0-9a-fA-F]{6}$/.test(withHash) ? withHash.toLowerCase() : null;
+  }
+  function inputHexColor(key: ColorKey, raw: string) {
+    hexDraft = { ...hexDraft, [key]: raw };
+    const normalized = normalizeHex(raw);
+    if (normalized) {
+      if (hexError[key]) {
+        const { [key]: _err, ...restErr } = hexError;
+        hexError = restErr;
+      }
+      previewColor(key, normalized);
+    }
+  }
+  function commitHexColor(key: ColorKey) {
+    const raw = hexDraft[key];
+    if (raw === undefined) {
+      commitColors();
+      return;
+    }
+    const normalized = normalizeHex(raw);
+    if (normalized) {
+      const { [key]: _removed, ...rest } = hexDraft;
+      hexDraft = rest;
+      const { [key]: _err, ...restErr } = hexError;
+      hexError = restErr;
+      commitColors(key, normalized);
+    } else {
+      hexError = { ...hexError, [key]: true };
+      commitColors();
+    }
+  }
+  function resetSingleColor(key: ColorKey) {
+    const { [key]: _c, ...restColor } = colorDraft;
+    colorDraft = restColor;
+    const { [key]: _h, ...restHex } = hexDraft;
+    hexDraft = restHex;
+    const { [key]: _e, ...restErr } = hexError;
+    hexError = restErr;
+    preferenceQueue.enqueue({ [key]: undefined });
   }
   function commitColors(key?: ColorKey, value?: string) {
     if (key && value !== undefined) colorDraft = { ...colorDraft, [key]: value };
@@ -128,12 +226,17 @@
   let accessError: unknown = $state(null);
   let accessValidation = $state(false);
   let accessNotice = $state("");
+  let copiedUrl = $state("");
+  let accessNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
     const value = context.preferences;
     const version = value.version;
     untrack(() => {
-      if (version > baseline.version) { baseline = value; preferenceQueue.sync(); }
+      if (version > baseline.version || (baseline.user_id === "" && value.user_id !== "")) {
+        baseline = value;
+        preferenceQueue.sync();
+      }
     });
   });
 
@@ -155,6 +258,8 @@
 
   function choosePalette(palette: AppearancePalette) {
     colorDraft = {};
+    hexDraft = {};
+    hexError = {};
     preferenceQueue.enqueue({ palette, accent: undefined, background: undefined, control: undefined });
   }
   function paletteKeydown(event: KeyboardEvent) {
@@ -175,9 +280,10 @@
         body: { enabled, expected_version: computer!.version }
       }),
     onMutate: () => (computerUseError = null),
-    onSuccess: async () => {
+    onSuccess: async (_updated, enabled) => {
       await context.refresh();
       await queryClient.invalidateQueries({ queryKey: ["computers"] });
+      toastSuccess(enabled ? t("settings.computerUseHint") : t("settings.computerUseDisabledHint"));
     },
     onError: (error) => (computerUseError = error)
   }));
@@ -198,8 +304,10 @@
         method: "POST"
       }),
     onMutate: () => (computerUseError = null),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["computer-use-status", computer?.id] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["computer-use-status", computer?.id] });
+      toastSuccess(t("settingsAutoSave.saved"));
+    },
     onError: (error) => (computerUseError = error)
   }));
 
@@ -264,24 +372,52 @@
   }
 
   onMount(() => {
+    let guardRunning = false;
     const removeGuard = registerNavigationGuard((to, intent) => {
-      commitColors();
-      if (!preferenceQueue.pending && !accessQueue.pending) return true;
-      // Project changes do not unmount Settings; preserve the original project
-      // switch action instead of replacing it with a plain route navigation.
-      if (intent.kind === "project") {
-        void preferenceQueue.flush();
-        void accessQueue.flush();
-        return true;
+      if (guardRunning) return true;
+      guardRunning = true;
+      try {
+        commitColors();
+        if (!preferenceQueue.pending && !accessQueue.pending) return true;
+        // Project changes do not unmount Settings; preserve the original project
+        // switch action instead of replacing it with a plain route navigation.
+        if (intent.kind === "project") {
+          void preferenceQueue.flush();
+          void accessQueue.flush();
+          return true;
+        }
+        if (preferenceQueue.failed || accessQueue.failed) {
+          toastError(t("settingsAutoSave.failed"));
+          const selector = preferenceQueue.failed ? "[data-preferences-autosave]" : "[data-access-autosave]";
+          if (activeTab !== "general") {
+            // Switch back to the general tab without re-entering confirmNavigation.
+            const params = new URLSearchParams(location.search);
+            params.delete("tab");
+            const search = params.toString();
+            const next = window.location.pathname + (search ? `?${search}` : "");
+            window.history.replaceState({}, "", next);
+            location.path = window.location.pathname;
+            location.search = window.location.search;
+          }
+          void tick().then(() => {
+            document.querySelector<HTMLElement>(selector)?.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+          return false;
+        }
+        leavingNotice = true;
+        // Stay on the page on failure, so its retained draft and retry are never
+        // silently abandoned. Successful flushes continue the original navigation.
+        void Promise.all([preferenceQueue.flush(), accessQueue.flush()])
+          .then(() => {
+            if (!preferenceQueue.pending && !accessQueue.pending) navigate(to);
+          })
+          .finally(() => {
+            leavingNotice = false;
+          });
+        return false;
+      } finally {
+        guardRunning = false;
       }
-      if (preferenceQueue.failed || accessQueue.failed) return false;
-      leavingNotice = true;
-      // Stay on the page on failure, so its retained draft and retry are never
-      // silently abandoned. Successful flushes continue the original navigation.
-      void Promise.all([preferenceQueue.flush(), accessQueue.flush()]).then(() => {
-        if (!preferenceQueue.pending && !accessQueue.pending) navigate(to);
-      });
-      return false;
     });
     const beforeUnload = (event: BeforeUnloadEvent) => {
       commitColors();
@@ -295,6 +431,7 @@
     return () => { removeGuard(); window.removeEventListener("beforeunload", beforeUnload); };
   });
   onDestroy(() => {
+    clearTimeout(accessNoticeTimer);
     commitColors();
     void Promise.all([preferenceQueue.flush(), accessQueue.flush()]).then(() => {
       if (preferenceQueue.pending) return;
@@ -305,31 +442,42 @@
     });
   });
   async function copyText(value: string) {
+    clearTimeout(accessNoticeTimer);
     accessNotice = "";
     try {
       await navigator.clipboard.writeText(value);
+      copiedUrl = value;
       accessNotice = t("settings.networkAccessCopied");
+      toastSuccess(t("settings.networkAccessCopied"));
     } catch {
       // Addresses remain selectable when HTTP disables the Clipboard API.
+      copiedUrl = "";
       accessNotice = t("settings.networkAccessCopyHint");
+      toastError(t("settings.networkAccessCopyHint"));
     }
-    setTimeout(() => (accessNotice = ""), 3_000);
+    accessNoticeTimer = setTimeout(() => {
+      accessNotice = "";
+      if (copiedUrl === value) copiedUrl = "";
+    }, 3_000);
   }
 
+  let dismissedError = $state<unknown>(null);
+  const computerUseInlineError = $derived(
+    computerUseError ?? computerUseStatus.error ?? installComputerUse.error ?? null
+  );
   const error = $derived(
     preferenceError ??
-      computerUseError ??
-      computerUseStatus.error ??
-      installComputerUse.error ??
       networkAccess.error ??
       accessError
   );
+  const visibleGeneralError = $derived(error && error !== dismissedError ? error : null);
+  function dismissGeneralError() {
+    dismissedError = error;
+    computerUseError = null;
+  }
 </script>
 
 <PageHeader title={t("settings.title")} description={t("settings.desc")} />
-{#if error}
-  <div class="border-b border-border px-5 py-3"><ErrorNotice {error} /></div>
-{/if}
 
 <div
   role="tablist"
@@ -337,32 +485,60 @@
   class="flex gap-1 overflow-x-auto border-b border-border px-5"
 >
   <button
+    id="settings-tab-general"
+    type="button"
     role="tab"
+    tabindex={activeTab === "general" ? 0 : -1}
     aria-selected={activeTab === "general"}
-    class="shrink-0 border-b-2 px-4 py-3 text-sm {activeTab === 'general'
-      ? 'border-accent text-accent'
-      : 'border-transparent text-muted'}"
+    class="shrink-0 cursor-pointer border-b-2 px-4 py-3 text-sm transition-colors {activeTab === 'general'
+      ? 'border-accent font-medium text-accent'
+      : 'border-transparent text-muted hover:text-text'}"
+    onkeydown={handleSettingsTabKeydown}
     onclick={() => setQueryParam("tab", null)}>{t("work.general")}</button
   >
   <button
+    id="settings-tab-cli"
+    type="button"
     role="tab"
+    tabindex={activeTab === "cli" ? 0 : -1}
     aria-selected={activeTab === "cli"}
-    class="shrink-0 border-b-2 px-4 py-3 text-sm {activeTab === 'cli'
-      ? 'border-accent text-accent'
-      : 'border-transparent text-muted'}"
+    class="shrink-0 cursor-pointer border-b-2 px-4 py-3 text-sm transition-colors {activeTab === 'cli'
+      ? 'border-accent font-medium text-accent'
+      : 'border-transparent text-muted hover:text-text'}"
+    onkeydown={handleSettingsTabKeydown}
     onclick={() => setQueryParam("tab", "cli")}>{t("onboarding.settingsTab")}</button
   >
   <button
+    id="settings-tab-relay"
+    type="button"
     role="tab"
+    tabindex={activeTab === "relay" ? 0 : -1}
+    aria-selected={activeTab === "relay"}
+    class="shrink-0 cursor-pointer border-b-2 px-4 py-3 text-sm transition-colors {activeTab === 'relay'
+      ? 'border-accent font-medium text-accent'
+      : 'border-transparent text-muted hover:text-text'}"
+    onkeydown={handleSettingsTabKeydown}
+    onclick={() => setQueryParam("tab", "relay")}>{t("settings.relayTab")}</button
+  >
+  <button
+    id="settings-tab-logs"
+    type="button"
+    role="tab"
+    tabindex={activeTab === "logs" ? 0 : -1}
     aria-selected={activeTab === "logs"}
-    class="shrink-0 border-b-2 px-4 py-3 text-sm {activeTab === 'logs'
-      ? 'border-accent text-accent'
-      : 'border-transparent text-muted'}"
+    class="shrink-0 cursor-pointer border-b-2 px-4 py-3 text-sm transition-colors {activeTab === 'logs'
+      ? 'border-accent font-medium text-accent'
+      : 'border-transparent text-muted hover:text-text'}"
+    onkeydown={handleSettingsTabKeydown}
     onclick={() => setQueryParam("tab", "logs")}>{t("work.logs")}</button
   >
 </div>
 {#if activeTab === "logs"}
-  <div role="tabpanel"><Logs /></div>
+  <div role="tabpanel"><Logs embedded /></div>
+{:else if activeTab === "relay"}
+  <div role="tabpanel" class="grid min-w-0 bg-surface px-5 max-md:px-4">
+    <RelaySettingsPanel />
+  </div>
 {:else if activeTab === "cli"}
   <div role="tabpanel" class="grid gap-5 bg-surface px-5 py-5 max-md:px-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
@@ -389,6 +565,19 @@
   </div>
 {:else}
   <div role="tabpanel" class="grid min-w-0 bg-surface px-5 max-md:px-4">
+    {#if visibleGeneralError}
+      <div class="flex items-start gap-2 border-b border-border py-3">
+        <div class="min-w-0 flex-1"><ErrorNotice error={visibleGeneralError} /></div>
+        <Button
+          type="button"
+          controlSize="sm"
+          variant="ghost"
+          icon
+          aria-label={t("common.close")}
+          onclick={dismissGeneralError}
+        ><X size={14} /></Button>
+      </div>
+    {/if}
     <section class="py-5">
       <div class="mb-4 flex items-start justify-between gap-4">
         <div>
@@ -416,6 +605,30 @@
               <option value="dark">{t("settings.themeDark")}</option>
             </Select>
           </Field>
+          <Field label={t("settings.approvalMode")} hint={t("settings.approvalModeHint")}>
+            <Select
+              value={preferenceApprovalMode}
+              onchange={(event) =>
+                preferenceQueue.enqueue({
+                  approval_mode: event.currentTarget.value as NonNullable<UserPreferences["approval_mode"]>
+                })}
+            >
+              <option value="full_access">{t("settings.approvalFullAccess")}</option>
+              <option value="auto_edits">{t("settings.approvalAutoEdits")}</option>
+              <option value="supervised">{t("settings.approvalSupervised")}</option>
+            </Select>
+          </Field>
+          {#if notificationsSupported()}
+            <Field label={t("notifications.label")} hint={desktopNotifyDenied ? t("notifications.denied") : t("notifications.hint")}>
+              <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-text">
+                <Switch
+                  checked={desktopNotifyOn}
+                  onchange={(event) => void toggleDesktopNotifications(event.currentTarget.checked)}
+                />
+                <span>{t("notifications.toggle")}</span>
+              </label>
+            </Field>
+          {/if}
         </FieldGroup>
         <div class="mt-2 grid gap-4" data-appearance-settings>
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -429,11 +642,47 @@
           <div class="grid gap-4 rounded-md border border-border bg-surface-subtle p-4">
             <div><h4 class="text-xs font-semibold">{t("appearance.customize")}</h4><p class="mt-1 text-xs leading-relaxed text-muted">{t("appearance.customizeHint")}</p></div>
             <FieldGroup columns={3} collapseAt="md" data-field-group="appearance-colors">
-              <Field label={t("appearance.background")}><div class="flex items-center gap-2"><Input type="color" aria-label={t("appearance.background")} value={preferenceAppearance.background ?? currentTokens.canvas} class="w-12 cursor-pointer !p-1" oninput={(e) => previewColor("background", e.currentTarget.value)} onchange={(e) => commitColors("background", e.currentTarget.value)} onblur={() => commitColors()} /><code class="text-xs text-secondary">{preferenceAppearance.background ?? currentTokens.canvas}</code></div></Field>
-              <Field label={t("appearance.accent")}><div class="flex items-center gap-2"><Input type="color" aria-label={t("appearance.accent")} value={preferenceAppearance.accent ?? currentTokens.accent} class="w-12 cursor-pointer !p-1" oninput={(e) => previewColor("accent", e.currentTarget.value)} onchange={(e) => commitColors("accent", e.currentTarget.value)} onblur={() => commitColors()} /><code class="text-xs text-secondary">{preferenceAppearance.accent ?? currentTokens.accent}</code></div></Field>
-              <Field label={t("appearance.control")} hint={t("appearance.controlHint")}><div class="flex items-center gap-2"><Input type="color" aria-label={t("appearance.control")} value={preferenceAppearance.control ?? currentTokens.control} class="w-12 cursor-pointer !p-1" oninput={(e) => previewColor("control", e.currentTarget.value)} onchange={(e) => commitColors("control", e.currentTarget.value)} onblur={() => commitColors()} /><code class="text-xs text-secondary">{preferenceAppearance.control ?? currentTokens.control}</code></div></Field>
+              <Field label={t("appearance.background")}>
+                <div class="grid gap-1">
+                  <div class="flex items-center gap-2">
+                    <Input type="color" aria-label={t("appearance.background")} value={preferenceAppearance.background ?? currentTokens.canvas} class="w-12 shrink-0 cursor-pointer !p-1" oninput={(e) => { hexDraft = { ...hexDraft, background: e.currentTarget.value }; const { background: _e, ...restErr } = hexError; hexError = restErr; previewColor("background", e.currentTarget.value); }} onchange={(e) => { const { background: _b, ...rest } = hexDraft; hexDraft = rest; commitColors("background", e.currentTarget.value); }} onblur={() => commitColors()} />
+                    <Input inheritField={false} controlSize="sm" aria-label={`${t("appearance.background")} HEX`} aria-invalid={hexError.background || undefined} value={hexDraft.background ?? (preferenceAppearance.background ?? currentTokens.canvas)} maxlength={7} spellcheck={false} class="w-24 font-mono text-xs" oninput={(e) => inputHexColor("background", e.currentTarget.value)} onchange={() => commitHexColor("background")} onblur={() => commitHexColor("background")} onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitHexColor("background"); } }} />
+                    {#if preferenceAppearance.background}
+                      <Button type="button" icon controlSize="sm" variant="ghost" aria-label={`${t("work.reset")} ${t("appearance.background")}`} title={t("work.reset")} onclick={() => resetSingleColor("background")}><RotateCcw size={13} /></Button>
+                    {/if}
+                  </div>
+                  {#if hexError.background}<p role="alert" class="text-2xs text-danger">#RRGGBB</p>{/if}
+                </div>
+              </Field>
+              <Field label={t("appearance.accent")}>
+                <div class="grid gap-1">
+                  <div class="flex items-center gap-2">
+                    <Input type="color" aria-label={t("appearance.accent")} value={preferenceAppearance.accent ?? currentTokens.accent} class="w-12 shrink-0 cursor-pointer !p-1" oninput={(e) => { hexDraft = { ...hexDraft, accent: e.currentTarget.value }; const { accent: _e, ...restErr } = hexError; hexError = restErr; previewColor("accent", e.currentTarget.value); }} onchange={(e) => { const { accent: _a, ...rest } = hexDraft; hexDraft = rest; commitColors("accent", e.currentTarget.value); }} onblur={() => commitColors()} />
+                    <Input inheritField={false} controlSize="sm" aria-label={`${t("appearance.accent")} HEX`} aria-invalid={hexError.accent || undefined} value={hexDraft.accent ?? (preferenceAppearance.accent ?? currentTokens.accent)} maxlength={7} spellcheck={false} class="w-24 font-mono text-xs" oninput={(e) => inputHexColor("accent", e.currentTarget.value)} onchange={() => commitHexColor("accent")} onblur={() => commitHexColor("accent")} onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitHexColor("accent"); } }} />
+                    {#if preferenceAppearance.accent}
+                      <Button type="button" icon controlSize="sm" variant="ghost" aria-label={`${t("work.reset")} ${t("appearance.accent")}`} title={t("work.reset")} onclick={() => resetSingleColor("accent")}><RotateCcw size={13} /></Button>
+                    {/if}
+                  </div>
+                  {#if hexError.accent}<p role="alert" class="text-2xs text-danger">#RRGGBB</p>{/if}
+                </div>
+              </Field>
+              <Field label={t("appearance.control")} hint={t("appearance.controlHint")}>
+                <div class="grid gap-1">
+                  <div class="flex items-center gap-2">
+                    <Input type="color" aria-label={t("appearance.control")} value={preferenceAppearance.control ?? currentTokens.control} class="w-12 shrink-0 cursor-pointer !p-1" oninput={(e) => { hexDraft = { ...hexDraft, control: e.currentTarget.value }; const { control: _e, ...restErr } = hexError; hexError = restErr; previewColor("control", e.currentTarget.value); }} onchange={(e) => { const { control: _c, ...rest } = hexDraft; hexDraft = rest; commitColors("control", e.currentTarget.value); }} onblur={() => commitColors()} />
+                    <Input inheritField={false} controlSize="sm" aria-label={`${t("appearance.control")} HEX`} aria-invalid={hexError.control || undefined} value={hexDraft.control ?? (preferenceAppearance.control ?? currentTokens.control)} maxlength={7} spellcheck={false} class="w-24 font-mono text-xs" oninput={(e) => inputHexColor("control", e.currentTarget.value)} onchange={() => commitHexColor("control")} onblur={() => commitHexColor("control")} onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitHexColor("control"); } }} />
+                    {#if preferenceAppearance.control}
+                      <Button type="button" icon controlSize="sm" variant="ghost" aria-label={`${t("work.reset")} ${t("appearance.control")}`} title={t("work.reset")} onclick={() => resetSingleColor("control")}><RotateCcw size={13} /></Button>
+                    {/if}
+                  </div>
+                  {#if hexError.control}<p role="alert" class="text-2xs text-danger">#RRGGBB</p>{/if}
+                </div>
+              </Field>
               {#snippet actions()}<Button type="button" disabled={!preferenceAppearance.accent && !preferenceAppearance.background && !preferenceAppearance.control} onclick={() => choosePalette(preferenceAppearance.palette)}>{t("appearance.resetColors")}</Button>{/snippet}
             </FieldGroup>
+            {#if contrastAdjusted}
+              <p class="text-2xs text-muted">{t("appearance.customizeHint")}</p>
+            {/if}
           </div>
         </div>
         <div class="flex flex-wrap items-center justify-end gap-3" aria-live="polite" data-preferences-autosave>
@@ -489,7 +738,7 @@
                 </span>
                 <span class="block">{t("settings.computerUseInstallHint")}</span>
               {:else}
-                <span class="text-disabled">{t("settings.computerUseNotInstalled")}</span>
+                <span class="text-muted">{t("settings.computerUseNotInstalled")}</span>
                 {#if computerUseStatus.data?.binary.error}
                   <span class="mt-0.5 block text-[10px] leading-relaxed text-muted"
                     >{computerUseStatus.data.binary.error}</span
@@ -499,7 +748,19 @@
               {/if}
             </p>
           </div>
-          <div class="flex justify-end gap-2">
+          <div class="flex flex-wrap justify-end gap-2 max-md:justify-start">
+            {#if !computerUseStatus.data?.binary.installed}
+              <Button
+                variant="primary"
+                type="button"
+                disabled={installComputerUse.isPending}
+                onclick={() => installComputerUse.mutate()}
+              >
+                {#if installComputerUse.isPending}<LoaderCircle size={14} class="animate-spin" />{t(
+                    "settings.computerUseInstalling"
+                  )}{:else}<Download size={14} />{t("settings.computerUseInstall")}{/if}
+              </Button>
+            {/if}
             {#if computer.computer_use_enabled}
               <Button
                 type="button"
@@ -513,7 +774,7 @@
               </Button>
             {:else}
               <Button
-                variant="primary"
+                variant={computerUseStatus.data?.binary.installed ? "primary" : "secondary"}
                 type="button"
                 disabled={computerUseMutation.isPending}
                 onclick={() => toggleComputerUse(true)}
@@ -524,19 +785,13 @@
                   />{t("settings.computerUseSaving")}{:else}{t("settings.computerUseEnable")}{/if}
               </Button>
             {/if}
-            {#if !computerUseStatus.data?.binary.installed}
-              <Button
-                type="button"
-                disabled={installComputerUse.isPending}
-                onclick={() => installComputerUse.mutate()}
-              >
-                {#if installComputerUse.isPending}<LoaderCircle size={14} class="animate-spin" />{t(
-                    "settings.computerUseInstalling"
-                  )}{:else}<Download size={14} />{t("settings.computerUseInstall")}{/if}
-              </Button>
-            {/if}
           </div>
         </div>
+        {#if computerUseInlineError}
+          <div class="mt-3">
+            <ErrorNotice error={computerUseInlineError} />
+          </div>
+        {/if}
       {/if}
     </section>
 
@@ -579,13 +834,16 @@
                   class="min-w-0 flex-1 select-text break-all rounded-sm border border-border bg-surface-subtle px-2 py-1 text-2xs"
                   >{url}</code
                 >
-                <button
-                  class="inline-grid size-7 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface p-0 text-secondary hover:bg-surface-hover hover:text-text"
+                <Button
+                  icon
+                  controlSize="sm"
                   type="button"
-                  aria-label={t("settings.networkAccessCopy")}
-                  title={t("settings.networkAccessCopy")}
-                  onclick={() => copyText(url)}><Copy size={12} /></button
+                  aria-label={copiedUrl === url ? t("settings.networkAccessCopied") : t("settings.networkAccessCopy")}
+                  title={copiedUrl === url ? t("settings.networkAccessCopied") : t("settings.networkAccessCopy")}
+                  onclick={() => void copyText(url)}
                 >
+                  {#if copiedUrl === url}<Check size={12} class="text-success" />{:else}<Copy size={12} />{/if}
+                </Button>
               </li>
             {/each}
           </ul>
@@ -654,6 +912,13 @@
                     size={14}
                   />{/if}</Button
               >
+              <Button
+                controlSize="md"
+                type="button"
+                disabled={!networkAccess.data.can_manage || !accessPassword || accessStatus === "saving"}
+                onpointerdown={(event) => event.preventDefault()}
+                onclick={commitPassword}
+              >{t("work.apply")}</Button>
             </div>
           </Field>
           {#if accessValidation}<p role="alert" class="text-2xs text-warning">{t("settingsAutoSave.passwordInvalid")}</p>

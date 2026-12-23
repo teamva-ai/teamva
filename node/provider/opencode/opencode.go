@@ -44,19 +44,29 @@ type Client struct {
 	disableTools      bool
 	systemPrompt      string
 	computerUse       bool
-	probeOnly         bool
-	authSourcePaths   []string
-	writeSandbox      *writeSandbox
-	sandboxReady      bool
+	probeOnly        bool
+	probeConfigStamp string
+	authSourcePaths  []string
+	writeSandbox     *writeSandbox
+	sandboxApplied   bool
+	sandboxReady     bool
 
-	startMu sync.Mutex
-	closeMu sync.Mutex
-	runMu   sync.Mutex
-	mu      sync.Mutex
-	process *providerprocess.Tree
-	baseURL string
-	active  *runState
-	closed  bool
+	startMu      sync.Mutex
+	closeMu      sync.Mutex
+	runMu        sync.Mutex
+	mu           sync.Mutex
+	process      *providerprocess.Tree
+	baseURL      string
+	modelsWarmed bool
+	active       *runState
+	approvals    map[string]pendingApproval
+	closed       bool
+}
+
+type pendingApproval struct {
+	runID     string
+	sessionID string
+	inFlight  bool
 }
 
 type runState struct {
@@ -89,6 +99,7 @@ func New(executable string) (*Client, error) {
 		password: base64.RawURLEncoding.EncodeToString(raw),
 		http: &http.Client{Timeout: 2 * time.Minute, Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		approvals: make(map[string]pendingApproval),
 	}, nil
 }
 
@@ -158,7 +169,7 @@ func (c *Client) Diagnose(ctx context.Context) (provider.CapabilityManifest, []n
 	started = time.Now()
 	output, err := providerprocess.CombinedOutput(ctx, exec.Command(resolved, "--version"), 1<<20)
 	if err != nil {
-		manifest.UnavailableReasonCode = "executable_not_found"
+		manifest.UnavailableReasonCode = "executable_failed"
 		detail := strings.TrimSpace(string(output))
 		if detail == "" {
 			detail = err.Error()
@@ -174,6 +185,10 @@ func (c *Client) Diagnose(ctx context.Context) (provider.CapabilityManifest, []n
 	}
 	manifest.ProviderVersion = strings.TrimSpace(string(output))
 	steps = append(steps, diagnosticStep("version", "读取 OpenCode 版本", "success", "OpenCode 命令可以正常执行", manifest.ProviderVersion, started))
+
+	if c.probeOnly && c.ownedConfigDir != "" {
+		c.refreshProbeConfigIfChanged()
+	}
 
 	started = time.Now()
 	if err := c.ensureStarted(ctx); err != nil {
@@ -231,9 +246,15 @@ func (c *Client) listModels(ctx context.Context) ([]string, error) {
 }
 
 func (c *Client) listModelsAt(ctx context.Context, directory string) ([]string, error) {
+	c.mu.Lock()
+	alreadyWarmed := c.modelsWarmed
+	c.mu.Unlock()
+	if alreadyWarmed {
+		return c.listModelsOnceAt(ctx, directory)
+	}
 	// The v2 model catalog loads asynchronously after server start. An immediate
 	// first query can legitimately return zero models even though providers are
-	// configured, so retry briefly before reporting "no models".
+	// configured, so retry briefly once per server start before reporting "no models".
 	deadline := time.Now().Add(modelListWarmup)
 	for {
 		models, err := c.listModelsOnceAt(ctx, directory)
@@ -241,6 +262,9 @@ func (c *Client) listModelsAt(ctx context.Context, directory string) ([]string, 
 			return nil, err
 		}
 		if len(models) > 0 || time.Now().After(deadline) {
+			c.mu.Lock()
+			c.modelsWarmed = true
+			c.mu.Unlock()
 			return models, nil
 		}
 		select {
@@ -390,6 +414,11 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 		c.mu.Lock()
 		if c.active == state {
 			c.active = nil
+		}
+		for reqID, pending := range c.approvals {
+			if pending.runID == state.request.RunID {
+				delete(c.approvals, reqID)
+			}
 		}
 		c.mu.Unlock()
 	}()
@@ -680,16 +709,28 @@ func (c *Client) handleEvent(ctx context.Context, state *runState, sink provider
 		if requestID == "" {
 			return nil
 		}
-		// Teamva runs unattended and never shows an approval card. A normal Run
-		// answers the native ask in the affirmative; the host permission rules
-		// still deny anything outside the Run's granted roots. Read-only and
-		// tool-disabled Runs may not escalate, so they reject the ask.
-		decision := "always"
 		if state.request.ReadOnly || state.request.DisableTools || c.disableTools {
-			decision = "reject"
+			go c.replyPermission(context.Background(), state.session, requestID, "reject")
+			return nil
 		}
-		go c.replyPermission(context.Background(), state.session, requestID, decision)
-		return nil
+		actionKind, _ := event.Data["action"].(string)
+		mode := nodeprotocol.NormalizeApprovalMode(state.request.ApprovalMode)
+		if decision, ok := openCodeAutoPermissionDecision(mode, actionKind); ok {
+			go c.replyPermission(context.Background(), state.session, requestID, decision)
+			return nil
+		}
+		c.mu.Lock()
+		if c.approvals == nil {
+			c.approvals = make(map[string]pendingApproval)
+		}
+		c.approvals[requestID] = pendingApproval{runID: state.request.RunID, sessionID: state.session}
+		c.mu.Unlock()
+		return emit("approval.requested", map[string]any{
+			"request_id":        requestID,
+			"action_kind":       actionKind,
+			"normalized_action": event.Data,
+			"risk":              "high",
+		})
 	case "session.execution.succeeded":
 		return emit("run.completed", map[string]any{"status": "completed"})
 	case "session.execution.failed":
@@ -817,9 +858,75 @@ func (c *Client) replyPermission(ctx context.Context, sessionID, requestID, deci
 	)
 }
 
-func (c *Client) DecideApproval(context.Context, provider.ApprovalDecision) error {
-	// Native asks are answered inline; OpenCode never leaves one pending.
-	return errors.New("opencode approvals are disabled")
+func openCodeAutoPermissionDecision(mode, action string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(action))
+	if mode == nodeprotocol.ApprovalModeFullAccess {
+		return "always", true
+	}
+	if strings.HasPrefix(normalized, "teamva-issue_") {
+		return "always", true
+	}
+	switch normalized {
+	case "read":
+		if mode == nodeprotocol.ApprovalModeAutoEdits {
+			return "once", true
+		}
+		return "", false
+	case "glob", "grep", "list", "ls", "view", "search":
+		return "always", true
+	case "edit", "write", "patch", "multiedit", "apply_patch":
+		if mode == nodeprotocol.ApprovalModeAutoEdits {
+			return "always", true
+		}
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+func openCodeAutoAllowsAction(mode, action string) bool {
+	_, ok := openCodeAutoPermissionDecision(mode, action)
+	return ok
+}
+
+func (c *Client) DecideApproval(ctx context.Context, decision provider.ApprovalDecision) error {
+	c.mu.Lock()
+	pending, ok := c.approvals[decision.RequestID]
+	if !ok || pending.runID != decision.RunID {
+		c.mu.Unlock()
+		return fmt.Errorf("opencode approval %s is not pending (run %s)", decision.RequestID, decision.RunID)
+	}
+	if pending.inFlight {
+		c.mu.Unlock()
+		return fmt.Errorf("opencode approval %s is already being decided (run %s)", decision.RequestID, decision.RunID)
+	}
+	pending.inFlight = true
+	c.approvals[decision.RequestID] = pending
+	c.mu.Unlock()
+	reply := "reject"
+	if decision.Decision == "approved" {
+		reply = "once"
+		if decision.Scope == "session" || decision.Scope == "always" {
+			reply = "always"
+		}
+	}
+	decisionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := c.requestJSON(decisionCtx, http.MethodPost,
+		"/api/session/"+url.PathEscape(pending.sessionID)+"/permission/"+url.PathEscape(decision.RequestID)+"/reply",
+		map[string]any{"decision": reply, "message": "Decision from Teamva control plane"}, nil,
+	)
+	c.mu.Lock()
+	if cur, exists := c.approvals[decision.RequestID]; exists && cur.runID == pending.runID && cur.sessionID == pending.sessionID {
+		if err != nil {
+			cur.inFlight = false
+			c.approvals[decision.RequestID] = cur
+		} else {
+			delete(c.approvals, decision.RequestID)
+		}
+	}
+	c.mu.Unlock()
+	return err
 }
 
 func (c *Client) Interrupt(ctx context.Context, runID string) error {
@@ -932,7 +1039,7 @@ func (c *Client) ensureStartedScoped(ctx context.Context, scope *provider.RunReq
 		}
 	} else if c.configDir != "" && !c.probeOnly {
 		c.mu.Lock()
-		bounded := c.process != nil && c.sandboxReady && c.writeSandbox != nil
+		bounded := c.process != nil && c.sandboxApplied && (!platformSandboxEnforced() || c.sandboxReady) && c.writeSandbox != nil
 		if bounded {
 			select {
 			case <-c.process.Done():
@@ -1071,7 +1178,9 @@ func (c *Client) ensureStartedScoped(ctx context.Context, scope *provider.RunReq
 		return errors.Join(errors.New("opencode adapter is closed"), process.Close())
 	}
 	c.process = process
-	c.sandboxReady = sandbox != nil
+	c.modelsWarmed = false
+	c.sandboxApplied = sandbox != nil
+	c.sandboxReady = sandbox != nil && sandbox.enforced
 	c.mu.Unlock()
 	go c.monitorProcess(process)
 	address := make(chan serverAddressResult, 1)
@@ -1210,6 +1319,8 @@ func (c *Client) stopProcess() error {
 	process := c.process
 	c.process = nil
 	c.baseURL = ""
+	c.modelsWarmed = false
+	c.sandboxApplied = false
 	c.sandboxReady = false
 	c.mu.Unlock()
 	if process != nil {
@@ -1224,6 +1335,8 @@ func (c *Client) monitorProcess(process *providerprocess.Tree) {
 	if c.process == process {
 		c.process = nil
 		c.baseURL = ""
+		c.modelsWarmed = false
+		c.sandboxApplied = false
 		c.sandboxReady = false
 	}
 	c.mu.Unlock()

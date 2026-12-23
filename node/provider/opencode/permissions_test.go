@@ -67,6 +67,14 @@ func TestReadOnlyAssistantAllowsOnlyTheWorkMCPNamespace(t *testing.T) {
 	if effect := permissionEffect(rules, "other-server_write", "*"); effect != "deny" {
 		t.Fatalf("read-only foreign MCP tool effect = %q, want deny", effect)
 	}
+	client.computerUse = true
+	cuRules := client.permissionRules(provider.RunRequest{CWD: t.TempDir(), ReadOnly: true})
+	if effect := permissionEffect(cuRules, "open-computer-use_screenshot", "*"); effect != "allow" {
+		t.Fatalf("open-computer-use_* effect = %q, want allow", effect)
+	}
+	if effect := permissionEffect(cuRules, "open_computer_use_screenshot", "*"); effect != "deny" {
+		t.Fatalf("legacy underscore open_computer_use_* effect = %q, want deny", effect)
+	}
 }
 
 func permissionFixtureDirectory(t *testing.T, root string, parts ...string) string {

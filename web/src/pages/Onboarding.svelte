@@ -13,7 +13,7 @@
   const computers = createQuery<Page<Computer>>(() => ({
     queryKey: ["computers"],
     queryFn: () => api<Page<Computer>>("/computers"),
-    refetchInterval: 5_000
+    refetchInterval: (query) => (query.state.data?.items?.length ? false : 5_000)
   }));
   const computer = $derived(computers.data?.items[0]);
 </script>
@@ -21,7 +21,7 @@
 {#if computer}
   <OnboardingGuide {computer} />
 {:else}
-  <Modal title={t("onboarding.title")} dismissible={false} onClose={() => {}} maxWidth={860} layer={90} centered data-onboarding-dialog>
+  <Modal title={t("onboarding.title")} dismissible={false} onClose={() => {}} maxWidth={860} layer={90} centered class="max-h-[calc(100dvh-32px)] flex flex-col" data-onboarding-dialog>
       {#if computers.error}
         <ErrorNotice error={computers.error} />
       {:else}

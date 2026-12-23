@@ -337,7 +337,7 @@ describe("conversation node", () => {
     expect(input.onFork).toHaveBeenCalledWith(expect.objectContaining({ id: "reply" }));
   });
 
-  it("shows the inherited chat history carried by a branch", () => {
+  it("shows the inherited chat history carried by a branch when expanded", async () => {
     const input = props();
     input.node = {
       ...node,
@@ -347,7 +347,11 @@ describe("conversation node", () => {
       ]
     };
     render(ConversationNodeCard, input);
-    expect(screen.getByText(t("conversations.inheritedHistory"))).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: new RegExp(t("conversations.inheritedHistory")) });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("question before the branch")).not.toBeInTheDocument();
+    await fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("question before the branch")).toBeInTheDocument();
     expect(screen.getByText("answer before the branch")).toBeInTheDocument();
   });

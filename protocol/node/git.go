@@ -64,11 +64,22 @@ type GitRepositoriesRequest struct {
 	Refresh   bool                 `json:"refresh,omitempty"`
 }
 
+type GitActiveIssueWorktree struct {
+	IssueID     string `json:"issue_id"`
+	IssueTitle  string `json:"issue_title"`
+	IssueStatus string `json:"issue_status"`
+	Branch      string `json:"branch"`
+	BaseBranch  string `json:"base_branch,omitempty"`
+	DirtyCount  int    `json:"dirty_count"`
+	AheadCount  int    `json:"ahead_count"`
+}
+
 type GitRepositoryList struct {
-	SnapshotID   string                 `json:"snapshot_id"`
-	Repositories []GitRepositorySummary `json:"repositories"`
-	Truncated    bool                   `json:"truncated"`
-	Warnings     []GitRepositoryWarning `json:"warnings"`
+	SnapshotID      string                   `json:"snapshot_id"`
+	Repositories    []GitRepositorySummary   `json:"repositories"`
+	Truncated       bool                     `json:"truncated"`
+	Warnings        []GitRepositoryWarning   `json:"warnings"`
+	ActiveWorktrees []GitActiveIssueWorktree `json:"active_worktrees,omitempty"`
 }
 
 type GitRepositorySummary struct {

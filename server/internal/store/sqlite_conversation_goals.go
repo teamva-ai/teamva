@@ -343,6 +343,9 @@ func (s *SQLite) ChangeConversationGoal(ctx context.Context, userID, nodeID, goa
 	}
 	switch action {
 	case "pause", "cancel":
+		if action == "pause" && goal.Status != domain.GoalActive {
+			return goal, domain.Conflict("goal_not_active", "目标当前未在运行", map[string]any{"status": goal.Status})
+		}
 		goal.Status = domain.GoalPaused
 		if action == "cancel" {
 			goal.Status, goal.Phase = domain.GoalCancelled, domain.GoalPhaseSettled
@@ -350,6 +353,21 @@ func (s *SQLite) ChangeConversationGoal(ctx context.Context, userID, nodeID, goa
 		goal.StatusReason = "user_" + action
 		if err := requestSQLiteGoalRunStopTx(ctx, tx, goal.CurrentRunID, "conversation_goal_"+action, now); err != nil {
 			return goal, err
+		}
+		if action == "cancel" {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE conversation_nodes
+				SET status = 'idle', version = version + 1, updated_at = ?
+				WHERE id = ? AND deleted_at IS NULL AND status IN ('failed','blocked','paused')
+				  AND NOT EXISTS (
+				      SELECT 1 FROM runs active_run
+				      WHERE active_run.conversation_node_id = conversation_nodes.id
+				        AND active_run.deleted_at IS NULL
+				        AND active_run.status IN ('queued','starting','running','waiting_approval','cancelling')
+				  )
+			`, sqliteTimeValue(now), nodeID); err != nil {
+				return goal, err
+			}
 		}
 	case "resume":
 		if goal.Status == domain.GoalActive || node.Locked {
@@ -411,16 +429,18 @@ func (s *SQLite) AdvanceConversationGoals(ctx context.Context, now time.Time) (i
 		return 0, readErr
 	}
 	count := 0
+	var failures []error
 	for _, id := range ids {
 		changed, err := s.advanceConversationGoal(ctx, id, now)
 		if err != nil {
-			return count, err
+			failures = append(failures, err)
+			continue
 		}
 		if changed {
 			count++
 		}
 	}
-	return count, nil
+	return count, errors.Join(failures...)
 }
 
 func (s *SQLite) advanceConversationGoal(ctx context.Context, id string, now time.Time) (bool, error) {

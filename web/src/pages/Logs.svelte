@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createQuery } from "@tanstack/svelte-query";
   import { Activity as ActivityIcon, CheckCircle2, XCircle } from "lucide-svelte";
-  import { t } from "../lib/i18n.svelte";
+  import { localeInfo, t } from "../lib/i18n.svelte";
   import { api } from "../lib/api";
   import type { AuditEvent, Page } from "../lib/types";
   import EmptyState from "../components/EmptyState.svelte";
@@ -9,6 +9,15 @@
   import Loading from "../components/Loading.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import { auditActionLabel, formatTime } from "../lib/helpers";
+
+  let { embedded = false }: { embedded?: boolean } = $props();
+  let expandedIds = $state<string[]>([]);
+
+  function toggleExpanded(id: string) {
+    expandedIds = expandedIds.includes(id)
+      ? expandedIds.filter((item) => item !== id)
+      : [...expandedIds, id];
+  }
 
   const audit = createQuery<Page<AuditEvent>>(() => ({
     queryKey: ["audit", "all"],
@@ -32,6 +41,14 @@
     return label === `status.${outcome}` ? outcome : label;
   }
 
+  function formatList(items: string[]): string {
+    try {
+      return new Intl.ListFormat(localeInfo.value, { style: "short", type: "conjunction" }).format(items);
+    } catch {
+      return items.join(", ");
+    }
+  }
+
   function detailLabel(details: Record<string, unknown>): string {
     const fields = Array.isArray(details.fields)
       ? details.fields.filter((item): item is string => typeof item === "string")
@@ -42,15 +59,21 @@
         theme: t("settings.theme"),
         allow_write: t("settings.allowWrite")
       };
-      return fields.map((field) => fieldLabels[field] ?? field).join("、");
+      return formatList(fields.map((field) => fieldLabels[field] ?? field));
     }
     const message = details.message;
     if (typeof message === "string" && message.trim()) return message;
     return "—";
   }
+
+  function hasExpandableDetails(details: Record<string, unknown>): boolean {
+    return Object.keys(details).length > 0;
+  }
 </script>
 
-<PageHeader title={t("logs.title")} description={t("logs.desc")} />
+{#if !embedded}
+  <PageHeader title={t("logs.title")} description={t("logs.desc")} />
+{/if}
 {#if audit.error}<div class="border-b border-border px-5 py-3">
     <ErrorNotice error={audit.error} />
   </div>{/if}
@@ -71,16 +94,18 @@
     {:else}
       <ol class="m-0 list-none p-0">
         {#each audit.data.items as event (event.id)}
+          {@const expanded = expandedIds.includes(event.id)}
+          {@const expandable = hasExpandableDetails(event.details)}
           <li
-            class="grid grid-cols-[auto_minmax(180px,0.6fr)_minmax(260px,1fr)_auto] items-center gap-3 border-b border-border px-5 py-3 text-2xs max-md:grid-cols-[auto_1fr]"
+            class="grid grid-cols-[auto_minmax(0,0.6fr)_minmax(0,1fr)_auto] items-start gap-3 border-b border-border px-5 py-3 text-2xs max-lg:grid-cols-[auto_minmax(0,1fr)]"
           >
-            <span class={activityIconClass[event.outcome] ?? "text-warning"}>
+            <span class="mt-0.5 {activityIconClass[event.outcome] ?? 'text-warning'}">
               {#if event.outcome === "succeeded"}<CheckCircle2 size={16} />
               {:else if event.outcome === "failed"}<XCircle size={16} />
               {:else}<ActivityIcon size={16} />{/if}
             </span>
-            <div class="grid gap-1">
-              <strong>{auditActionLabel(event.action)}</strong>
+            <div class="grid min-w-0 gap-1">
+              <strong class="break-words">{auditActionLabel(event.action)}</strong>
               <span class="text-muted"
                 >{t("logs.actor", {
                   actor: actorLabel(event.actor_type),
@@ -88,11 +113,22 @@
                 })}</span
               >
             </div>
-            <span
-              class="max-md:col-start-2 overflow-hidden text-ellipsis whitespace-nowrap text-secondary"
-              title={JSON.stringify(event.details)}>{detailLabel(event.details)}</span
-            >
-            <time class="max-md:col-start-2 text-muted">{formatTime(event.occurred_at)}</time>
+            <div class="min-w-0 max-lg:col-start-2">
+              {#if expandable}
+                <button
+                  type="button"
+                  class="block w-full cursor-pointer text-left text-secondary transition-colors hover:text-text {expanded ? 'break-words whitespace-normal' : 'overflow-hidden text-ellipsis whitespace-nowrap'}"
+                  aria-expanded={expanded}
+                  onclick={() => toggleExpanded(event.id)}
+                >{detailLabel(event.details)}</button>
+                {#if expanded}
+                  <pre class="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-sm border border-border bg-surface-subtle p-2 text-[11px] leading-relaxed text-secondary">{JSON.stringify(event.details, null, 2)}</pre>
+                {/if}
+              {:else}
+                <span class="block overflow-hidden text-ellipsis whitespace-nowrap text-secondary">{detailLabel(event.details)}</span>
+              {/if}
+            </div>
+            <time class="whitespace-nowrap text-muted max-lg:col-start-2">{formatTime(event.occurred_at)}</time>
           </li>
         {/each}
       </ol>

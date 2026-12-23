@@ -1,16 +1,18 @@
 <script lang="ts">
   import { Button, Select, Textarea } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
-  import { ArrowDown, Bot, Plus, Send, Square, X } from "lucide-svelte";
+  import { ArrowDown, Bot, Plus, RotateCcw, Send, Square, X } from "lucide-svelte";
   import { tick, untrack } from "svelte";
   import { api, idempotencyKey } from "../lib/api";
   import { queryClient } from "../lib/query";
-  import { t } from "../lib/i18n.svelte";
+  import { localeInfo, t } from "../lib/i18n.svelte";
+  import { statusLabel } from "../lib/helpers";
   import { location } from "../lib/router.svelte";
   import { useConsole } from "../pages/shared.svelte";
   import type { Agent, Page, Run } from "../lib/types";
   import type { AssistantMessage, AssistantSession, WorkQuery } from "../lib/workRecords";
   import ConversationRunActivity from "./ConversationRunActivity.svelte";
+  import Link from "./Link.svelte";
   import RichText from "./RichText.svelte";
   import ErrorNotice from "./ErrorNotice.svelte";
   let {
@@ -87,11 +89,32 @@
     const id = params.get("session");
     if (id) selectedSession = id;
   });
+  $effect(() => {
+    if (!sessions.isSuccess || !selectedSession) return;
+    const items = sessions.data?.items ?? [];
+    if (!items.some((item) => item.id === selectedSession)) {
+      const stale = selectedSession;
+      selectedSession = "";
+      if (context.user?.id) {
+        try {
+          const storageKey = `teamva-work-chat-${context.user.id}-${scope}`;
+          if (localStorage.getItem(storageKey) === stale) localStorage.removeItem(storageKey);
+        } catch {
+          /* private storage */
+        }
+      }
+    }
+  });
+  const isActive = (status: string) =>
+    ["queued", "starting", "running", "waiting_approval", "cancelling"].includes(status);
   const messages = createQuery<Page<AssistantMessage>>(() => ({
     queryKey: ["assistant-messages", activeID],
     queryFn: ({ signal, queryKey }) => api(`/work-assistant/sessions/${encodeURIComponent(String(queryKey[1]))}/messages`, { signal }),
     enabled: Boolean(activeID),
-    refetchInterval: 1500
+    refetchInterval: (query) =>
+      query.state.data?.items.some((m) => m.author_kind === "agent" && isActive(m.status))
+        ? 1500
+        : false
   }));
   const loading = $derived(agent.isLoading || sessions.isLoading || Boolean(activeID && messages.isLoading));
   function followOutput() {
@@ -116,8 +139,6 @@
     void messages.data;
     untrack(followOutput);
   });
-  const isActive = (status: string) =>
-    ["queued", "starting", "running", "waiting_approval", "cancelling"].includes(status);
   const running = $derived(
     messages.data?.items.find((m) => m.author_kind === "agent" && isActive(m.status))
   );
@@ -175,13 +196,12 @@
     (newChat.variables?.originKey === draftKey ? newChat.error : null) ??
     (stop.variables?.session === activeID ? stop.error : null)
   );
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (!draft.trim() || loading || agent.error || sessions.error || messages.error || send.isPending || newChat.isPending || running || preparing) return;
+  async function sendBody(rawBody: string) {
+    if (!rawBody.trim() || loading || agent.error || sessions.error || messages.error || send.isPending || newChat.isPending || running || preparing) return;
     if (!agent.data?.current_revision_id) {
       return;
     }
-    const body = draft;
+    const body = rawBody;
     const startingSession = activeID;
     const originKey = draftKey;
     const sendScope = scope;
@@ -233,6 +253,11 @@
       preparing = false;
     }
   }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    await sendBody(draft);
+  }
 </script>
 
 <aside
@@ -245,8 +270,8 @@
       <h2 class="text-sm font-semibold">{assistantTitle}</h2>
       <p class="text-2xs text-muted">{t("work.readonly")} · {agent.data?.name || "Lumi"}</p>
     </div>
-    <button type="button" class="size-8" aria-label={t("common.close")} onclick={onClose}
-      ><X size={16} /></button
+    <Button type="button" variant="ghost" icon controlSize="sm" aria-label={t("common.close")} onclick={onClose}
+      ><X size={16} /></Button
     >
   </header>
   <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2 border-b border-border p-3">
@@ -256,7 +281,7 @@
       onchange={(e) => (selectedSession = e.currentTarget.value)}
       ><option value="">{t("work.history")}</option
       >{#each sessions.data?.items ?? [] as chat}<option value={chat.id}
-          >{chat.title} · {new Date(chat.created_at).toLocaleString()}</option
+          >{chat.title} · {new Date(chat.created_at).toLocaleString(localeInfo.value)}</option
         >{/each}</Select
     ><Button
       type="button"
@@ -281,7 +306,7 @@
   {#if agent.data && !agent.data.current_revision_id}
     <div class="grid gap-2 border-b border-border bg-surface-subtle p-4 text-xs">
       <p>{t("controls.agentConfigurationCentralized")}</p>
-      <a class="text-accent underline" href={`/agents?agent=${encodeURIComponent(agent.data.id)}`}>{t("controls.openAgentPage")}</a>
+      <Link class="text-accent underline" to={`/agents?agent=${encodeURIComponent(agent.data.id)}`}>{t("controls.openAgentPage")}</Link>
     </div>
   {/if}
   {#if contextLabel}<p
@@ -298,7 +323,10 @@
     {:else if !messages.error && !messages.data?.items.length}<p class="py-8 text-sm leading-relaxed text-muted">
         {questionHint}
       </p>{/if}
-    {#each messages.data?.items ?? [] as message (message.id)}
+    {#each messages.data?.items ?? [] as message, index (message.id)}
+      {@const retryPrompt = message.author_kind === "agent" && !isActive(message.status) && message.status !== "succeeded"
+        ? (messages.data?.items ?? []).slice(0, index).reverse().find((m) => m.author_kind === "user" && m.body.trim())?.body ?? ""
+        : ""}
       <article
         class="min-w-0 rounded-md border border-border p-3 {message.author_kind === 'user'
           ? 'bg-surface-subtle'
@@ -307,7 +335,7 @@
       >
         <div class="mb-2 flex justify-between gap-2 text-2xs text-muted">
           <span>{message.author_kind === "user" ? t("issues.you") : assistantTitle}</span><time
-            >{new Date(message.created_at).toLocaleTimeString()}</time
+            >{new Date(message.created_at).toLocaleTimeString(localeInfo.value)}</time
           >
         </div>
         {#if message.body}<RichText text={message.body} enableLinks />{/if}
@@ -319,17 +347,28 @@
             onSettled={() => {
               void queryClient.invalidateQueries({ queryKey: ["assistant-messages", message.session_id] });
             }}
-          />{#if !isActive(message.status) && message.status !== "succeeded"}<p
-              class="mt-2 text-xs text-warning"
+          />{#if !isActive(message.status) && message.status !== "succeeded"}<div
+              class="mt-2 flex items-center justify-between gap-2 text-xs text-warning"
             >
-              {message.status}
-            </p>{/if}{/if}
+              <span>{statusLabel(message.status)}</span>
+              {#if retryPrompt}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  controlSize="sm"
+                  disabled={!agent.data?.current_revision_id || Boolean(running) || send.isPending || newChat.isPending || preparing}
+                  onclick={() => void sendBody(retryPrompt)}
+                >
+                  <RotateCcw size={12} />{t("common.retry")}
+                </Button>
+              {/if}
+            </div>{/if}{/if}
       </article>
     {/each}
   </div>
-  {#if !stickToBottom}<button type="button" class="mx-auto mb-2 flex items-center gap-1 rounded border border-border bg-surface px-3 py-1.5 text-xs" onclick={jumpToLatest}>
+  {#if !stickToBottom}<Button type="button" variant="ghost" controlSize="sm" class="mx-auto mb-2 border border-border bg-surface text-xs" onclick={jumpToLatest}>
     <ArrowDown size={13} />{t("work.jumpToLatest")}
-  </button>{/if}
+  </Button>{/if}
   <form class="grid gap-2 border-t border-border p-3" onsubmit={submit}>
     <p class="text-2xs text-muted">
       {scopeHint}
@@ -344,15 +383,24 @@
       rows={3}
       value={draft}
       oninput={(event) => { drafts[draftKey] = event.currentTarget.value; }}
+      onkeydown={(event: KeyboardEvent) => {
+        if (event.isComposing) return;
+        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+          event.preventDefault();
+          void sendBody(draft);
+        }
+      }}
       maxlength={40000}></Textarea>
     <div class="flex justify-end gap-2">
-      {#if running}<button
+      {#if running}<Button
           type="button"
-          class="flex items-center gap-1 rounded border border-border px-3 py-2 text-xs"
+          variant="ghost"
+          controlSize="sm"
+          class="border border-border text-xs"
           disabled={stop.isPending}
           onclick={() => {
             if (running?.run_id) stop.mutate({ runId: running.run_id, session: activeID, mode: running.status === "cancelling" ? "force" : "graceful" });
-          }}><Square size={12} />{t(running.status === "cancelling" ? "work.forceStop" : "work.stop")}</button
+          }}><Square size={12} />{t(running.status === "cancelling" ? "work.forceStop" : "work.stop")}</Button
         >{/if}<Button type="submit" variant="primary" class="text-xs"
         disabled={!draft.trim() || !agent.data?.current_revision_id ||
           loading || Boolean(agent.error || sessions.error || messages.error) ||

@@ -23,6 +23,8 @@ export type SupportedLocale =
   | "pt-BR"
   | "ru-RU";
 
+export type ApprovalMode = "full_access" | "auto_edits" | "supervised";
+
 export interface UserPreferences {
   user_id: string;
   locale: SupportedLocale;
@@ -30,11 +32,12 @@ export interface UserPreferences {
   theme: "system" | "light" | "dark";
   appearance?: import("./appearanceThemes").AppearancePreferences;
   allow_write: boolean;
+  approval_mode?: ApprovalMode;
   version: number;
 }
 
 export type UserPreferencesPatch = Partial<
-  Pick<UserPreferences, "locale" | "theme" | "allow_write" | "appearance">
+  Pick<UserPreferences, "locale" | "theme" | "allow_write" | "approval_mode" | "appearance">
 >;
 
 export interface NetworkAccess {
@@ -44,6 +47,44 @@ export interface NetworkAccess {
   password_set: boolean;
   can_manage: boolean;
   listen_error: boolean;
+}
+
+export interface RelayConfigView {
+  enabled: boolean;
+  connected: boolean;
+  relay_url: string;
+  tunnel_id: string;
+  host_token_set: boolean;
+  passphrase_set: boolean;
+  active_clients: number;
+  last_error?: string;
+  can_manage: boolean;
+}
+
+export interface RelayConfigPatch {
+  enabled: boolean;
+  relay_url: string;
+  tunnel_id: string;
+  host_token: string;
+  passphrase: string;
+}
+
+export type ResourcePreviewKind = "image" | "video" | "audio" | "pdf" | "code" | "text" | "binary";
+
+export interface ResourceFileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mod_time: string;
+  mime_type?: string;
+  preview_kind?: ResourcePreviewKind;
+}
+
+export interface ResourceFileTree {
+  resource_id: string;
+  path: string;
+  entries: ResourceFileEntry[];
 }
 
 export interface Onboarding {
@@ -596,7 +637,7 @@ export interface ConversationGoal extends Versioned {
   agent_revision_id: string;
   objective: string;
   status: "active" | "paused" | "blocked" | "budget_reached" | "completed" | "cancelled";
-  phase: "running" | "evaluating" | "settled";
+  phase: "running" | "evaluating" | "finalizing" | "dispatching" | "settled";
   token_budget: number | null;
   tokens_used: number;
   work_runs: number;

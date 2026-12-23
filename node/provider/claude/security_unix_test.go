@@ -4,7 +4,6 @@ package claude
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -91,18 +90,29 @@ func TestSecurityFIFOReadRunInterruptReturns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	running := make(chan struct{}, 1)
-	done := make(chan error, 1)
+	cancelled := make(chan struct{}, 1)
+	type startRes struct {
+		sess provider.NativeSession
+		err  error
+	}
+	done := make(chan startRes, 1)
 	go func() {
-		_, err := c.Start(ctx, provider.RunRequest{RunID: "fifo-run", CWD: cwd}, func(_ context.Context, event provider.Event) error {
+		sess, err := c.Start(ctx, provider.RunRequest{RunID: "fifo-run", CWD: cwd}, func(_ context.Context, event provider.Event) error {
 			if event.Type == "provider.tool" && event.Payload["status"] == "running" {
 				select {
 				case running <- struct{}{}:
 				default:
 				}
 			}
+			if event.Type == "run.finished" && event.Payload["status"] == "cancelled" {
+				select {
+				case cancelled <- struct{}{}:
+				default:
+				}
+			}
 			return nil
 		})
-		done <- err
+		done <- startRes{sess: sess, err: err}
 	}()
 	select {
 	case <-running:
@@ -114,9 +124,14 @@ func TestSecurityFIFOReadRunInterruptReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("interrupt error=%v", err)
+	case res := <-done:
+		if res.err != nil || res.sess.ID == "" {
+			t.Fatalf("interrupt res=%+v", res)
+		}
+		select {
+		case <-cancelled:
+		default:
+			t.Fatal("expected run.finished with status=cancelled")
 		}
 	// A -race helper process deliberately waits about one second on exit;
 	// allow the owned process tree to reap, but never an unbounded host open.

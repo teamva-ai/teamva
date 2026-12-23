@@ -214,6 +214,29 @@ func (s *SQLite) RequestAgentProbe(ctx context.Context, userID, id string) (doma
 	return s.getAgentService(ctx, userID, id)
 }
 
+func (s *SQLite) GetAgentService(ctx context.Context, userID, id string) (domain.AgentService, error) {
+	return s.getAgentService(ctx, userID, id)
+}
+
+// RestoreAgentServiceStatus restores status from 'probing' if the version has
+// not been superseded by a concurrent probe completion.
+func (s *SQLite) RestoreAgentServiceStatus(ctx context.Context, userID, id string, expectedVersion int64, status string) error {
+	if status == "" || status == "probing" {
+		status = "unavailable"
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE agent_services SET status = ?, version = version + 1, updated_at = ?
+		WHERE id = ? AND version = ? AND status = 'probing' AND deleted_at IS NULL
+		  AND computer_id IN (
+		      SELECT owning_computer.id FROM computers owning_computer
+		      JOIN users owning_user ON owning_user.id = owning_computer.user_id
+		      WHERE owning_computer.user_id = ? AND owning_computer.deleted_at IS NULL
+		        AND owning_user.deleted_at IS NULL
+		  )
+	`, status, sqliteTimeValue(time.Now()), id, expectedVersion, userID)
+	return err
+}
+
 func (s *SQLite) getAgentService(ctx context.Context, userID, id string) (domain.AgentService, error) {
 	var item domain.AgentService
 	err := scanSQLiteAgentService(s.db.QueryRowContext(ctx, sqliteAgentServiceSelect+`

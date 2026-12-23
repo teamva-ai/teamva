@@ -146,7 +146,7 @@ func invalidRunAttachment(message string) error {
 
 func runAttachmentTooLarge(maxBytes int) error {
 	return &domain.Error{
-		Code: "attachment_too_large", Message: "单张图片不能超过 512 KiB",
+		Code: "attachment_too_large", Message: "单张图片不能超过 4 MiB",
 		HTTPStatus: http.StatusRequestEntityTooLarge,
 		Details:    map[string]any{"max_bytes": maxBytes},
 	}
@@ -154,7 +154,7 @@ func runAttachmentTooLarge(maxBytes int) error {
 
 func runAttachmentsTooLarge(maxBytes int) error {
 	return &domain.Error{
-		Code: "attachments_too_large", Message: "图片附件总大小不能超过 768 KiB",
+		Code: "attachments_too_large", Message: "图片附件总大小不能超过 8 MiB",
 		HTTPStatus: http.StatusRequestEntityTooLarge,
 		Details:    map[string]any{"max_bytes": maxBytes},
 	}

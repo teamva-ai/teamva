@@ -6,7 +6,7 @@ export { default as Switch } from "./Switch.svelte";
 export { default as DatePicker } from "./DatePicker.svelte";
 export { default as FileInput } from "./FileInput.svelte";
 export { default as Button } from "./Button.svelte";
-export { default as Modal } from "./Modal.svelte";
+export { default as Modal, hasOpenModal } from "./Modal.svelte";
 export { default as Field } from "./Field.svelte";
 export { default as FieldGroup } from "./FieldGroup.svelte";
 export { default as ModelPicker } from "./ModelPicker.svelte";

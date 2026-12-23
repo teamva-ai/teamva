@@ -6,116 +6,192 @@ import ConsolePageTestHost from "../test/ConsolePageTestHost.svelte";
 import Onboarding from "./Onboarding.svelte";
 
 const now = "2026-10-22T00:00:00Z";
-const computer = { id: "computer-test", version: 1, created_at: now, updated_at: now, user_id: "user-test", name: "This Mac", platform: "darwin", architecture: "arm64", fingerprint: "test", computer_use_enabled: false, status: "online" };
-const service = { id: "service-opencode", computer_id: computer.id, provider: "opencode", provider_version: "2.0.18", status: "ready", login_status: "authenticated", capabilities: { read_only: true, file_bridge: true, models: ["native/default"] } };
+const computer = {
+  id: "computer-test",
+  version: 1,
+  created_at: now,
+  updated_at: now,
+  user_id: "user-test",
+  name: "This Mac",
+  platform: "darwin",
+  architecture: "arm64",
+  fingerprint: "test",
+  computer_use_enabled: false,
+  status: "online"
+};
+const service = {
+  id: "service-opencode",
+  computer_id: computer.id,
+  provider: "opencode",
+  provider_version: "2.0.18",
+  status: "ready",
+  login_status: "authenticated",
+  capabilities: { read_only: true, file_bridge: true, models: ["native/default"] }
+};
+const defaultProject = {
+  id: "proj-default",
+  computer_id: computer.id,
+  name: "默认项目",
+  is_default: true,
+  version: 1,
+  created_at: now,
+  updated_at: now
+};
 
-function mock(options: { configured?: boolean; failAgent?: boolean; failDismiss?: boolean } = {}) {
+function mock(options: { hasReadyService?: boolean; configured?: boolean; failDismiss?: boolean } = {}) {
   const calls: Array<{ path: string; method: string; body?: unknown }> = [];
   let failDismiss = options.failDismiss;
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = String(input), method = init?.method ?? "GET";
-    calls.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    let data: unknown = { items: [] };
-    if (path.endsWith("/computers")) data = { items: [computer] };
-    else if (path.endsWith("/agent-services")) data = { items: [service] };
-    else if (path.endsWith("/work-assistant")) {
-      if (method !== "GET") throw new Error("Onboarding must never configure Lumi");
-      if (options.failAgent) return new Response(JSON.stringify({ error: { code: "service_unavailable" } }), { status: 503 });
-      data = { id: "agt-lumi", name: "Lumi", version: 1, computer_id: computer.id, current_revision_id: options.configured ? "revision-lumi" : "", system_role: "general" };
-    } else if (path.endsWith("/system/onboarding")) {
-      if (failDismiss) return new Response(JSON.stringify({ error: { code: "service_unavailable" } }), { status: 503 });
-      data = { needed: false, dismissed: true };
-    }
-    else if (path.includes("/diagnose")) data = { provider: "codex", available: false, authenticated: false, steps: [] };
-    return new Response(JSON.stringify({ data }), { headers: { "Content-Type": "application/json" } });
-  }));
+  const hasReady = options.hasReadyService ?? true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      let data: unknown = { items: [] };
+      if (path.endsWith("/computers")) data = { items: [computer] };
+      else if (path.endsWith("/agent-services")) data = { items: hasReady ? [service] : [] };
+      else if (path.endsWith("/agents") && method === "GET") {
+        data = {
+          items: [
+            {
+              id: "agt-lumi",
+              name: "Lumi",
+              version: 1,
+              computer_id: computer.id,
+              agent_service_id: options.configured ? service.id : "",
+              model: options.configured ? "native/default" : "",
+              current_revision_id: options.configured ? "revision-lumi" : "",
+              system_role: "general"
+            }
+          ]
+        };
+      } else if (path.endsWith("/agents/agt-lumi") && method === "PATCH") {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        data = {
+          id: "agt-lumi",
+          name: "Lumi",
+          version: 2,
+          computer_id: computer.id,
+          agent_service_id: body.agent_service_id,
+          model: body.model,
+          current_revision_id: "revision-lumi-2",
+          system_role: "general"
+        };
+      } else if (path.includes("/projects") && !path.includes("/resources")) {
+        data = { items: [defaultProject] };
+      } else if (path.endsWith("/system/onboarding")) {
+        if (failDismiss) return new Response(JSON.stringify({ error: { code: "service_unavailable" } }), { status: 503 });
+        data = { needed: false, dismissed: true };
+      }
+      return new Response(JSON.stringify({ data }), { headers: { "Content-Type": "application/json" } });
+    })
+  );
   return { calls, recover: () => { failDismiss = false; } };
 }
 
 beforeEach(() => applyLocale("en-US"));
-afterEach(() => { cleanup(); queryClient.clear(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); });
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  vi.unstubAllGlobals();
+  window.history.replaceState({}, "", "/");
+});
 
-describe("onboarding introduces Lumi without a second editor", () => {
-  it("does not depend on loading the Lumi configuration to finish the introduction", async () => {
-    const { calls } = mock({ failAgent: true });
+describe("3-step onboarding with Lumi model configuration and explicit skip confirmation", () => {
+  it("guides through Welcome -> Model setup (saves Lumi via PATCH) -> Workspace -> /workbench", async () => {
+    const { calls } = mock({ hasReadyService: true, configured: false });
     render(ConsolePageTestHost, { page: Onboarding });
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.next") }));
-    expect(screen.getByRole("button", { name: t("onboarding.finish") })).toBeEnabled();
-    expect(calls.some((call) => call.path.endsWith("/work-assistant"))).toBe(false);
-  });
 
-  it("has two steps and finishes on tasks without opening or configuring Lumi", async () => {
-    const { calls } = mock();
-    render(ConsolePageTestHost, { page: Onboarding });
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
-    expect(screen.getAllByRole("listitem").filter((item) => item.closest("ol"))).toHaveLength(2);
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.next") }));
-    await screen.findByRole("heading", { name: t("onboarding.meetLumi") });
-    expect(screen.getByText(t("onboarding.lumiBuiltin"))).toBeInTheDocument();
-    expect(screen.queryByLabelText(t("onboarding.selectProvider"))).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(t("onboarding.model"))).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("API Key")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: t("onboarding.addModelProvider") })).not.toBeInTheDocument();
-    const open = screen.getByRole("button", { name: t("onboarding.finish") });
-    await waitFor(() => expect(open).toBeEnabled());
-    await fireEvent.click(open);
-    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/issues"));
-    expect(calls.filter((call) => call.path.endsWith("/system/onboarding") && call.method === "PUT").map((call) => call.body)).toEqual([{ dismissed: true }]);
-    expect(calls.some((call) => call.path.endsWith("/work-assistant"))).toBe(false);
-    expect(calls.some((call) => call.path.includes("/model-providers"))).toBe(false);
-  });
+    // Step 1: Welcome
+    await screen.findByRole("heading", { name: t("onboarding.welcomeHeadline") });
+    expect(screen.getAllByRole("listitem").filter((item) => item.closest("ol"))).toHaveLength(3);
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.startSetup") }));
 
-  it("only introduces an already configured Lumi without editing its configuration", async () => {
-    const { calls } = mock({ configured: true });
-    render(ConsolePageTestHost, { page: Onboarding });
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.next") }));
-    await screen.findByRole("heading", { name: t("onboarding.meetLumi") });
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(calls.filter((call) => call.method === "PATCH" || call.method === "PUT")).toHaveLength(0);
-  });
+    // Step 2: Configure Lumi model
+    await screen.findByRole("heading", { name: t("onboarding.modelHeading") });
+    const saveBtn = screen.getByRole("button", { name: t("onboarding.saveModelAndContinue") });
+    await waitFor(() => expect(saveBtn).toBeEnabled());
+    await fireEvent.click(saveBtn);
 
-  it("persists Skip without configuring or creating an Agent", async () => {
-    const { calls } = mock();
-    render(ConsolePageTestHost, { page: Onboarding });
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipAll") }));
+    // Step 3: Connect folder -> Finish to /workbench
+    await screen.findByRole("heading", { name: t("onboarding.workspaceHeading") });
+    const patchCall = calls.find((c) => c.path.endsWith("/agents/agt-lumi") && c.method === "PATCH");
+    expect(patchCall).toBeDefined();
+    expect(patchCall?.body).toMatchObject({ agent_service_id: service.id, model: "native/default" });
+
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.enterWorkspace") }));
     await waitFor(() => expect(window.location.pathname).toBe("/workbench"));
-    expect(calls.filter((call) => ["PUT", "PATCH"].includes(call.method)).every((call) => call.path.endsWith("/system/onboarding"))).toBe(true);
+    expect(calls.some((c) => c.path.endsWith("/system/onboarding") && c.method === "PUT")).toBe(true);
+  });
+
+  it("blocks Save when no ready engine exists and requires explicit confirmation to skip model setup", async () => {
+    const { calls } = mock({ hasReadyService: false, configured: false });
+    render(ConsolePageTestHost, { page: Onboarding });
+    await screen.findByRole("heading", { name: t("onboarding.welcomeHeadline") });
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.startSetup") }));
+
+    await screen.findByRole("heading", { name: t("onboarding.modelHeading") });
+    expect(screen.getByRole("button", { name: t("onboarding.saveModelAndContinue") })).toBeDisabled();
+
+    // Clicking "Skip for now, browse only" must show explicit confirmation instead of skipping immediately
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipModelLink") }));
+    expect(screen.getByText(t("onboarding.skipModelConfirmTitle"))).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: t("onboarding.modelHeading") })).toBeInTheDocument();
+
+    // Confirm skip advances to Step 3 without mutating Lumi
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.skipModelConfirmBtn") }));
+    await screen.findByRole("heading", { name: t("onboarding.workspaceHeading") });
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
   });
 
   it("keeps focus, traps Tab, restores inert background, and does not treat Escape as Skip", async () => {
     const { calls } = mock();
-    const opener = document.createElement("button"); document.body.append(opener); opener.focus();
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
     const view = render(ConsolePageTestHost, { page: Onboarding });
     try {
-      const heading = await screen.findByRole("heading", { name: t("onboarding.stepCli") });
+      const heading = await screen.findByRole("heading", { name: t("onboarding.welcomeHeadline") });
       await waitFor(() => expect(heading).toHaveFocus());
       expect(opener).toHaveAttribute("inert");
       const dialog = screen.getByRole("dialog");
-      const focusables = [...dialog.querySelectorAll<HTMLElement>("a[href],button,input,select,textarea")].filter((element) => !element.matches(":disabled") && element.tabIndex >= 0);
-      const first = focusables[0], last = focusables.at(-1)!;
-      last.focus(); await fireEvent.keyDown(last, { key: "Tab" }); expect(first).toHaveFocus();
-      first.focus(); await fireEvent.keyDown(first, { key: "Tab", shiftKey: true }); expect(last).toHaveFocus();
+      const focusables = [...dialog.querySelectorAll<HTMLElement>("a[href],button,input,select,textarea")].filter(
+        (element) => !element.matches(":disabled") && element.tabIndex >= 0
+      );
+      const first = focusables[0];
+      const last = focusables.at(-1)!;
+      last.focus();
+      await fireEvent.keyDown(last, { key: "Tab" });
+      expect(first).toHaveFocus();
+      first.focus();
+      await fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+      expect(last).toHaveFocus();
       await fireEvent.keyDown(last, { key: "Escape" });
       await fireEvent.mouseDown(dialog.parentElement!);
       expect(calls.some((call) => call.path.endsWith("/system/onboarding"))).toBe(false);
-      await fireEvent.click(screen.getByRole("button", { name: t("onboarding.next") }));
-      await waitFor(() => expect(screen.getByRole("heading", { name: t("onboarding.meetLumi") })).toHaveFocus());
-    } finally { view.unmount(); expect(opener).not.toHaveAttribute("inert"); expect(opener).toHaveFocus(); opener.remove(); }
+    } finally {
+      view.unmount();
+      expect(opener).not.toHaveAttribute("inert");
+      expect(opener).toHaveFocus();
+      opener.remove();
+    }
   });
 
-  it("keeps the guide open if completion cannot be persisted and allows an explicit retry", async () => {
-    const state = mock({ failDismiss: true });
+  it("keeps the guide open if completion cannot be persisted and allows retry", async () => {
+    const state = mock({ failDismiss: true, configured: true });
     render(ConsolePageTestHost, { page: Onboarding });
-    await screen.findByRole("heading", { name: t("onboarding.stepCli") });
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.next") }));
-    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.finish") }));
+    await screen.findByRole("heading", { name: t("onboarding.welcomeHeadline") });
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.startSetup") }));
+    await screen.findByRole("heading", { name: t("onboarding.modelHeading") });
+    await waitFor(() => expect(screen.getByRole("button", { name: t("onboarding.saveModelAndContinue") })).toBeEnabled());
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.saveModelAndContinue") }));
+    await screen.findByRole("heading", { name: t("onboarding.workspaceHeading") });
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.enterWorkspace") }));
     await screen.findByRole("alert");
-    expect(window.location.pathname).not.toBe("/issues");
-    expect(screen.getByRole("button", { name: t("onboarding.finish") })).toBeEnabled();
-    state.recover(); await fireEvent.click(screen.getByRole("button", { name: t("onboarding.finish") }));
-    await waitFor(() => expect(window.location.pathname).toBe("/issues"));
+    expect(window.location.pathname).not.toBe("/workbench");
+    state.recover();
+    await fireEvent.click(screen.getByRole("button", { name: t("onboarding.enterWorkspace") }));
+    await waitFor(() => expect(window.location.pathname).toBe("/workbench"));
   });
 });

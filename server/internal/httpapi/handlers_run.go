@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -119,8 +121,12 @@ func (a *API) streamRunEvents(c *gin.Context) {
 func (a *API) streamRunEventsWithHeartbeat(c *gin.Context, heartbeatInterval time.Duration) {
 	const eventPageSize = 256
 	after := int64(0)
-	if raw := c.Query("after_seq"); raw != "" {
-		value, err := strconv.ParseInt(raw, 10, 64)
+	rawAfter := strings.TrimSpace(c.Query("after_seq"))
+	if rawAfter == "" {
+		rawAfter = strings.TrimSpace(c.GetHeader("Last-Event-ID"))
+	}
+	if rawAfter != "" {
+		value, err := strconv.ParseInt(rawAfter, 10, 64)
 		if err != nil || value < 0 {
 			respondError(c, domain.Invalid("after_seq 必须是非负整数"))
 			return
@@ -149,15 +155,18 @@ func (a *API) streamRunEventsWithHeartbeat(c *gin.Context, heartbeatInterval tim
 	c.Status(http.StatusOK)
 	c.Writer.Flush()
 
-	var poll <-chan time.Time
-	var pollTicker *time.Ticker
-	if wake == nil {
-		pollTicker = time.NewTicker(time.Second)
-		defer pollTicker.Stop()
-		poll = pollTicker.C
+	pollInterval := time.Second
+	if wake != nil {
+		// Keep a low-frequency fallback poll even with wakeups so missed wakes
+		// never stall until the next heartbeat.
+		pollInterval = 2 * time.Second
 	}
+	pollTicker := time.NewTicker(pollInterval)
+	defer pollTicker.Stop()
+	poll := pollTicker.C
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
+	sawTerminalError := false
 	for {
 		if len(page.Items) == 0 {
 			run, runErr := a.store.GetRun(c.Request.Context(), userID, runID)
@@ -175,11 +184,15 @@ func (a *API) streamRunEventsWithHeartbeat(c *gin.Context, heartbeatInterval tim
 			}
 		}
 		for _, event := range page.Items {
-			c.SSEvent(event.Type, browserRunEvent(event))
+			writeSSEEvent(c.Writer, strconv.FormatInt(event.Sequence, 10), event.Type, browserRunEvent(event))
 			after = event.Sequence
-			if event.Type == "run.completed" || event.Type == "run.finished" {
+			if (event.Type == "run.completed" || event.Type == "run.finished") &&
+				event.Payload["willRetry"] != true {
 				c.Writer.Flush()
 				return
+			}
+			if event.Type == "run.error" && event.Payload["willRetry"] != true {
+				sawTerminalError = true
 			}
 		}
 		c.Writer.Flush()
@@ -196,12 +209,29 @@ func (a *API) streamRunEventsWithHeartbeat(c *gin.Context, heartbeatInterval tim
 			}
 			continue
 		}
+		if sawTerminalError {
+			tail, tailErr := a.store.ListRunEventPage(
+				c.Request.Context(), userID, runID, after, eventPageSize,
+				store.MaxRunEventPagePayloadBytes,
+			)
+			if tailErr == nil && len(tail.Items) > 0 {
+				page = tail
+				continue
+			}
+			return
+		}
 		// This page is consumed; heartbeats must never replay it.
 		page.Items = nil
 		select {
+		case <-a.lifecycleDone():
+			return
 		case <-c.Request.Context().Done():
 			return
-		case <-wake:
+		case _, ok := <-wake:
+			if !ok {
+				wake = nil
+				pollTicker.Reset(time.Second)
+			}
 		case <-poll:
 		case <-heartbeat.C:
 			_, _ = c.Writer.Write([]byte(": heartbeat\n\n"))
@@ -268,4 +298,19 @@ func (a *API) steerRun(c *gin.Context) {
 		a.runtime.NotifyIssueActivation(item.IssueID)
 	}
 	respond(c, http.StatusAccepted, item, item.Version)
+}
+
+// writeSSEEvent emits a single SSE frame with event:, optional id:, and JSON data:.
+func writeSSEEvent(w gin.ResponseWriter, id, eventType string, data any) {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	if eventType != "" {
+		_, _ = fmt.Fprintf(w, "event:%s\n", eventType)
+	}
+	if id != "" {
+		_, _ = fmt.Fprintf(w, "id:%s\n", id)
+	}
+	_, _ = fmt.Fprintf(w, "data:%s\n\n", payload)
 }

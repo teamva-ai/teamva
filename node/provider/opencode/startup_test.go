@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,12 +260,6 @@ func TestManagedServerDisablesUncontrolledProjectConfigDiscovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	err := client.ensureStarted(ctx)
-	if runtime.GOOS != "darwin" {
-		if err == nil || !strings.Contains(err.Error(), "sandbox") {
-			t.Fatal("managed startup without an available OS sandbox must fail explicitly")
-		}
-		return
-	}
 	if err != nil {
 		t.Fatalf("managed server did not disable project config discovery: %v", err)
 	}

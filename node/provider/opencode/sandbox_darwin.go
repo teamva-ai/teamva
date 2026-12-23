@@ -20,6 +20,8 @@ import (
 
 const macOSSandboxExecutable = "/usr/bin/sandbox-exec"
 
+func platformSandboxEnforced() bool { return true }
+
 func platformSandboxAvailable() error {
 	if info, err := os.Stat(macOSSandboxExecutable); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 		return errors.New("macOS sandbox-exec is unavailable; OpenCode Run cannot safely enable shell")

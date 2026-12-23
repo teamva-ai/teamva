@@ -316,14 +316,17 @@ func (s *SQLite) GetRunScope(ctx context.Context, runID string) (RunScope, error
 		       COALESCE(runs.issue_id, ''), COALESCE(runs.agent_id, ''),
 		       COALESCE(runs.issue_agent_instance_id, ''), COALESCE(runs.goal_id, ''),
 		       COALESCE(runs.purpose, 'work'), COALESCE(goal.summary_comment_id, ''),
-		       COALESCE(runs.conversation_node_id, ''), COALESCE(runs.assistant_session_id,'')
+		       COALESCE(runs.conversation_node_id, ''), COALESCE(runs.assistant_session_id,''),
+		       COALESCE(assistant_session.scope, '')
 		FROM runs
 		LEFT JOIN projects owning_project ON owning_project.id = runs.project_id
 		JOIN computers owning_computer ON owning_computer.id = COALESCE(owning_project.computer_id,runs.computer_id)
 		LEFT JOIN issue_agent_goals goal ON goal.id = runs.goal_id
+		LEFT JOIN assistant_sessions assistant_session ON assistant_session.id = runs.assistant_session_id
 		WHERE runs.id = ? AND runs.deleted_at IS NULL
 	`, runID).Scan(&scope.UserID, &scope.ComputerID, &scope.IssueID, &scope.AgentID,
-		&scope.InstanceID, &scope.GoalID, &scope.RunPurpose, &scope.GoalCommentID, &scope.ConversationNodeID, &scope.AssistantSessionID)
+		&scope.InstanceID, &scope.GoalID, &scope.RunPurpose, &scope.GoalCommentID,
+		&scope.ConversationNodeID, &scope.AssistantSessionID, &scope.AssistantScope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RunScope{}, domain.NotFound("运行", runID)
 	}
@@ -441,15 +444,14 @@ func (s *SQLite) StopRun(ctx context.Context, userID, id, mode string) (domain.R
 		return domain.Run{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := requireSQLiteRun(ctx, tx, userID, id); err != nil {
-		return domain.Run{}, err
-	}
 	var item domain.Run
 	err = scanSQLiteRun(tx.QueryRowContext(ctx, sqliteRunSelect+`
 		LEFT JOIN projects owning_project ON owning_project.id = runs.project_id
 		JOIN computers owning_computer ON owning_computer.id = COALESCE(owning_project.computer_id, runs.computer_id)
 		JOIN users owning_user ON owning_user.id = owning_computer.user_id
 		WHERE runs.id = ? AND owning_computer.user_id = ? AND runs.deleted_at IS NULL
+		  AND (owning_project.id IS NULL OR owning_project.deleted_at IS NULL)
+		  AND owning_computer.deleted_at IS NULL AND owning_user.deleted_at IS NULL
 	`, id, userID), &item)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Run{}, domain.NotFound("运行", id)
@@ -458,6 +460,9 @@ func (s *SQLite) StopRun(ctx context.Context, userID, id, mode string) (domain.R
 		return domain.Run{}, err
 	}
 	if domain.IsRunTerminal(item.Status) {
+		if err := requireSQLiteRun(ctx, tx, userID, id); err != nil {
+			return domain.Run{}, err
+		}
 		return item, nil
 	}
 	now := time.Now().UTC()
@@ -667,6 +672,10 @@ func (s *SQLite) ClaimNextIssueMention(ctx context.Context, now time.Time, lease
 	`, nowValue).Scan(&claim.IssueID, &claim.UserID, &claim.AgentID, &claim.MentionID,
 		&claim.CommentID, &claim.Attempts)
 	if errors.Is(err, sql.ErrNoRows) {
+		// Commit dead-lettering and lease-expiry updates even when no runnable mention remains.
+		if commitErr := tx.Commit(); commitErr != nil {
+			return IssueMentionClaim{}, false, commitErr
+		}
 		return IssueMentionClaim{}, false, nil
 	}
 	if err != nil {
@@ -683,6 +692,9 @@ func (s *SQLite) ClaimNextIssueMention(ctx context.Context, now time.Time, lease
 		return IssueMentionClaim{}, false, err
 	}
 	if rows, _ := result.RowsAffected(); rows != 1 {
+		if commitErr := tx.Commit(); commitErr != nil {
+			return IssueMentionClaim{}, false, commitErr
+		}
 		return IssueMentionClaim{}, false, nil
 	}
 	claim.Attempts++
@@ -803,12 +815,16 @@ func createSQLiteRunForMentionTx(ctx context.Context, tx *sql.Tx, userID, issueI
 	if rows, _ := result.RowsAffected(); rows != 1 {
 		return domain.Run{}, domain.Conflict("mention_consumed", "该 mention 已消费", nil)
 	}
+	planMode, err := getSQLiteCommentPlanMode(ctx, tx, commentID)
+	if err != nil {
+		return domain.Run{}, err
+	}
 	item, err := createSQLiteExecutionRun(ctx, tx, sqliteRunCreateInput{
 		UserID: userID, IssueID: issueID, ExpectedIssueVersion: issueVersion,
 		CheckIssueVersion: true, IdempotencyKey: idempotencyKey,
 		Run: domain.Run{
 			IssueAgentInstanceID: instanceID, AgentID: agentID,
-			Input: input, ReadOnly: false,
+			Input: input, ReadOnly: planMode,
 		},
 		QueuedPayload: map[string]any{"source": "mention", "mention_id": mentionID},
 	})
@@ -1094,12 +1110,12 @@ func createSQLiteExecutionRun(ctx context.Context, tx *sql.Tx, request sqliteRun
 			return domain.Run{}, err
 		}
 	}
-	var serviceID, provider, computerID, model, systemPrompt string
+	var serviceID, provider, computerID, model, systemPrompt, projectUserID string
 	var computerUseEnabled bool
 	err := tx.QueryRowContext(ctx, `
 		SELECT service.id, service.provider, service.computer_id,
 		       COALESCE(revision.model, ''), COALESCE(revision.system_prompt, ''),
-		       computer.computer_use_enabled
+		       computer.computer_use_enabled, computer.user_id
 		FROM agents agent
 		JOIN agent_revisions revision ON revision.id = ? AND revision.agent_id = agent.id
 		JOIN agent_services service ON service.id = revision.agent_service_id
@@ -1108,7 +1124,7 @@ func createSQLiteExecutionRun(ctx context.Context, tx *sql.Tx, request sqliteRun
 		WHERE agent.id = ? AND agent.status = 'active' AND agent.deleted_at IS NULL
 		  AND revision.deleted_at IS NULL AND service.status = 'ready' AND service.deleted_at IS NULL
 		  AND project.deleted_at IS NULL AND computer.deleted_at IS NULL AND computer.status <> 'revoked'
-	`, revisionID, projectID, input.AgentID).Scan(&serviceID, &provider, &computerID, &model, &systemPrompt, &computerUseEnabled)
+	`, revisionID, projectID, input.AgentID).Scan(&serviceID, &provider, &computerID, &model, &systemPrompt, &computerUseEnabled, &projectUserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Run{}, &domain.Error{Code: "runtime_unavailable", Message: "Agent Adapter 当前不可用", HTTPStatus: 503, Retryable: true}
 	}
@@ -1178,6 +1194,22 @@ func createSQLiteExecutionRun(ctx context.Context, tx *sql.Tx, request sqliteRun
 			prompt.WriteString(block.Text)
 		}
 	}
+	approvalMode := nodeprotocol.ApprovalModeFullAccess
+	// Scheduled tasks, non-work runs, and inline/graph conversations default to full_access.
+	unattended := strings.HasPrefix(request.IdempotencyKey, "schedule:") ||
+		purpose != domain.RunPurposeWork ||
+		request.ConversationNodeID != ""
+	if !input.ReadOnly && !request.DisableTools && !unattended && projectUserID != "" {
+		var storedMode sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM app_metadata WHERE key = ?`, approvalModeMetadataKey(projectUserID)).Scan(&storedMode); err == nil && storedMode.Valid {
+			var decoded string
+			if json.Unmarshal([]byte(storedMode.String), &decoded) == nil {
+				approvalMode = nodeprotocol.NormalizeApprovalMode(decoded)
+			} else {
+				approvalMode = nodeprotocol.NormalizeApprovalMode(storedMode.String)
+			}
+		}
+	}
 	payload := nodeprotocol.StartRunPayload{
 		RunID: runID, IssueID: request.IssueID, ProjectID: projectID, AgentID: input.AgentID,
 		IssueAgentInstanceID:   input.IssueAgentInstanceID,
@@ -1186,8 +1218,11 @@ func createSQLiteExecutionRun(ctx context.Context, tx *sql.Tx, request sqliteRun
 		LeaseEpoch:             1, Provider: provider,
 		Prompt: prompt.String(), Attachments: attachments,
 		Model: model, SystemPrompt: systemPrompt, Skills: skills,
-		WorktreeHint: worktreeHint, ReadOnly: input.ReadOnly, DisableTools: request.DisableTools,
-		ComputerUse: computerUseEnabled && !request.DisableTools,
+		WorktreeHint: worktreeHint, ReadOnly: input.ReadOnly,
+		PlanMode:     input.ReadOnly && request.IssueID != "" && !request.DisableTools && purpose == domain.RunPurposeWork,
+		DisableTools: request.DisableTools,
+		ComputerUse:  computerUseEnabled && !request.DisableTools && !input.ReadOnly,
+		ApprovalMode: approvalMode,
 	}
 	payload.GitResources = gitResources
 	encodedStartPayload, err := marshalStartRunPayload(payload)
@@ -1253,7 +1288,7 @@ func sqliteRunGitResources(ctx context.Context, tx *sql.Tx, projectID string) ([
 func sqliteRevisionSkills(ctx context.Context, tx *sql.Tx, revisionID string) ([]nodeprotocol.SkillPayload, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT package.slug, package.name, package.description,
-		       COALESCE(package.source_url, ''), version.content_digest, version.manifest
+		       COALESCE(package.source_url, ''), version.content_digest
 		FROM agent_revision_skill_packages binding
 		JOIN skill_package_versions version ON version.id = binding.skill_package_version_id
 		JOIN skill_packages package ON package.id = version.skill_package_id
@@ -1267,13 +1302,8 @@ func sqliteRevisionSkills(ctx context.Context, tx *sql.Tx, revisionID string) ([
 	items := make([]nodeprotocol.SkillPayload, 0)
 	for rows.Next() {
 		var item nodeprotocol.SkillPayload
-		var manifestJSON string
 		if err := rows.Scan(&item.Slug, &item.Name, &item.Description, &item.SourceURL,
-			&item.ContentDigest, &manifestJSON); err != nil {
-			return nil, err
-		}
-		var manifest map[string]any
-		if err := json.Unmarshal([]byte(manifestJSON), &manifest); err != nil {
+			&item.ContentDigest); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

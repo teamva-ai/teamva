@@ -2,7 +2,7 @@
   import { createInfiniteQuery } from "@tanstack/svelte-query";
   import { Check, Plus } from "lucide-svelte";
   import { api } from "../lib/api";
-  import { t } from "../lib/i18n.svelte";
+  import { localeInfo, t } from "../lib/i18n.svelte";
   import {
     noteColor,
     inspirationPreview,
@@ -68,7 +68,7 @@
     </div>
     <button
       type="button"
-      class="grid size-9 shrink-0 place-items-center rounded-full border border-border bg-surface hover:text-accent"
+      class="grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border border-border bg-surface transition-colors hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
       disabled={busy || group.project_deleted}
       aria-label={`${t("inspirations.add")} · ${group.project_name || t("inspirations.ungrouped")}`}
       onclick={() => onCreate(group.project_id)}><Plus size={16} /></button
@@ -88,23 +88,23 @@
         <div class="flex items-start gap-2">
           <button
             type="button"
-            class="min-w-0 flex-1 break-words text-left text-sm font-semibold"
+            class="min-w-0 flex-1 cursor-pointer break-words text-left text-sm font-semibold disabled:cursor-not-allowed"
             disabled={busy}
             onclick={() => onSelect(note.id)}
             ><span class:line-through={note.completed}>{note.title}</span></button
           ><button
             type="button"
-            class="grid size-6 shrink-0 place-items-center rounded-full border border-current opacity-70 hover:opacity-100"
+            class="done-toggle grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border border-current opacity-70 transition-opacity hover:opacity-100 disabled:cursor-not-allowed"
             aria-label={note.completed ? t("inspirations.reopen") : t("inspirations.markDone")}
             aria-pressed={note.completed}
             disabled={busy}
             onclick={() => onToggle(note)}
-            >{#if note.completed}<Check size={13} />{/if}</button
+            >{#if note.completed}<Check size={14} />{/if}</button
           >
         </div>
         <button
           type="button"
-          class="mt-3 flex-1 whitespace-pre-wrap break-words text-left text-xs leading-relaxed opacity-80"
+          class="mt-3 flex-1 cursor-pointer whitespace-pre-wrap break-words text-left text-xs leading-relaxed opacity-80 disabled:cursor-not-allowed"
           disabled={busy}
           aria-label={`${t("inspirations.edit")} ${note.title}`}
           onclick={() => onSelect(note.id)}
@@ -113,7 +113,7 @@
           ></button
         >
         <footer class="mt-4 flex items-center justify-between gap-2 text-2xs opacity-65">
-          <time>{new Date(note.created_at).toLocaleDateString()}</time>{#if note.completed}<span
+          <time>{new Date(note.created_at).toLocaleDateString(localeInfo.value)}</time>{#if note.completed}<span
               >{t("inspirations.completed")}</span
             >{/if}
         </footer>
@@ -125,7 +125,7 @@
     </p>{/if}
   {#if notes.hasNextPage}<button
       type="button"
-      class="mt-4 rounded border border-border bg-surface px-3 py-2 text-xs"
+      class="mt-4 cursor-pointer rounded border border-border bg-surface px-3 py-2 text-xs transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
       disabled={notes.isFetchingNextPage}
       onclick={() => notes.fetchNextPage()}>{t("inspirations.more")}</button
     >{/if}
@@ -166,5 +166,23 @@
     background: color-mix(in srgb, var(--color-surface) 85%, #ceb653);
     color: var(--color-text);
     border-color: color-mix(in srgb, var(--color-border) 70%, #ceb653);
+  }
+  :global([data-theme="dark"]) .sticky-note[data-color="1"]:not(.done) {
+    background: color-mix(in srgb, var(--color-surface) 84%, #6ea868);
+    border-color: color-mix(in srgb, var(--color-border) 68%, #6ea868);
+  }
+  :global([data-theme="dark"]) .sticky-note[data-color="2"]:not(.done) {
+    background: color-mix(in srgb, var(--color-surface) 84%, #5d97cf);
+    border-color: color-mix(in srgb, var(--color-border) 68%, #5d97cf);
+  }
+  :global([data-theme="dark"]) .sticky-note[data-color="3"]:not(.done) {
+    background: color-mix(in srgb, var(--color-surface) 84%, #c97788);
+    border-color: color-mix(in srgb, var(--color-border) 68%, #c97788);
+  }
+  @media (pointer: coarse) {
+    .done-toggle {
+      min-width: 2.5rem;
+      min-height: 2.5rem;
+    }
   }
 </style>

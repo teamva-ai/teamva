@@ -21,6 +21,14 @@ import { directoryPickerTranslations } from "../locales/directoryPicker";
 import { gitAuthorizationTranslations } from "../locales/gitAuthorization";
 import { goalBudgetTranslations } from "../locales/goalBudget";
 import { issueWorkTranslations } from "../locales/issueWork";
+import {
+  composerToolsTranslations,
+  contextUsageTranslations,
+  fileBrowserTranslations,
+  gitOpsTranslations,
+  notificationsTranslations,
+  quickApprovalTranslations
+} from "../locales/contextUsage";
 import { preferences, setLocale as persistLocale } from "./stores.svelte";
 import type { SupportedLocale, UserPreferences } from "./types";
 
@@ -79,6 +87,12 @@ for (const locale of SUPPORTED_LOCALES) {
   resources[locale].gitAuthorization = gitAuthorizationTranslations[locale];
   resources[locale].goalBudget = goalBudgetTranslations[locale];
   resources[locale].issueWork = issueWorkTranslations[locale];
+  resources[locale].contextUsage = contextUsageTranslations[locale];
+  resources[locale].fileBrowser = fileBrowserTranslations[locale];
+  resources[locale].quickApproval = quickApprovalTranslations[locale];
+  resources[locale].composerTools = composerToolsTranslations[locale];
+  resources[locale].notifications = notificationsTranslations[locale];
+  resources[locale].gitOps = gitOpsTranslations[locale];
 }
 
 function deepGet(dict: unknown, key: string): string | undefined {

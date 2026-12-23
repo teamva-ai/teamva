@@ -82,11 +82,12 @@ func TestValidateRunInputReportsDecodedByteLimits(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 
-	medium := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 400*1024)...)
+	medium := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, maxRunAttachmentsBytes/3+1024)...)
 	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(medium)
 	_, err = validateRunInput([]domain.ContentBlock{
 		{Type: "image", MimeType: "image/png", Filename: "one.png", DataURL: dataURL},
 		{Type: "image", MimeType: "image/png", Filename: "two.png", DataURL: dataURL},
+		{Type: "image", MimeType: "image/png", Filename: "three.png", DataURL: dataURL},
 	})
 	if !errors.As(err, &domainErr) || domainErr.Code != "attachments_too_large" || domainErr.HTTPStatus != http.StatusRequestEntityTooLarge {
 		t.Fatalf("err=%v", err)

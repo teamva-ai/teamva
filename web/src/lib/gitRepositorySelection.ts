@@ -9,6 +9,7 @@ export function issueRunRequestBody(options: {
   internal?: boolean;
   goal?: boolean;
   goalTokenBudget?: number;
+  planMode?: boolean;
 }): Record<string, unknown> {
   return {
     issue_agent_instance_id: options.instanceId,
@@ -18,6 +19,7 @@ export function issueRunRequestBody(options: {
     internal: options.internal,
     goal: options.goal,
     goal_token_budget: options.goalTokenBudget,
+    ...(options.planMode ? { plan_mode: true } : {}),
     expected_issue_version: options.expectedIssueVersion
   };
 }

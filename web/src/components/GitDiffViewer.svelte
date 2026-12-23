@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { Virtualizer } from "@pierre/diffs";
   import type { WorkerPoolManager } from "@pierre/diffs/worker";
-  import { Columns2, Files, Rows3, SquareSplitVertical, Wand2 } from "lucide-svelte";
+  import { ChevronLeft, ChevronRight, Columns2, Files, Rows3, SquareSplitVertical, Wand2 } from "lucide-svelte";
   import GitDiffCard from "./GitDiffCard.svelte";
   import { t } from "../lib/i18n.svelte";
   import { queryClient } from "../lib/query";
@@ -15,29 +15,59 @@
 
   let {
     projectId,
+    issueId = "",
     snapshotId,
     target,
     stackTargets = [],
     stackTotal = 0,
     prefetchTargets = [],
     mode = $bindable<"single" | "stacked">("single"),
+    currentIndex = -1,
+    totalFiles = 0,
+    onPrev,
+    onNext,
     onSnapshotError
   }: {
     projectId: string;
+    issueId?: string;
     snapshotId: string;
     target?: GitDiffTarget;
     stackTargets?: GitDiffTarget[];
     stackTotal?: number;
     prefetchTargets?: GitDiffTarget[];
     mode?: "single" | "stacked";
+    currentIndex?: number;
+    totalFiles?: number;
+    onPrev?: () => void;
+    onNext?: () => void;
     onSnapshotError?: (repositoryId: string, error: unknown) => void;
   } = $props();
+
+  const LAYOUT_STORAGE_KEY = "teamva.changes.diffLayoutOverride";
+  function readSavedLayoutOverride(): GitDiffLayout | null {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(LAYOUT_STORAGE_KEY) : null;
+      if (raw === "split" || raw === "unified") return raw;
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+    return null;
+  }
 
   let shell = $state<HTMLElement>();
   let scroller = $state<HTMLElement>();
   let content = $state<HTMLElement>();
   let width = $state(0);
-  let layoutOverride = $state<GitDiffLayout | null>(null);
+  let layoutOverride = $state<GitDiffLayout | null>(readSavedLayoutOverride());
+  $effect(() => {
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (layoutOverride) localStorage.setItem(LAYOUT_STORAGE_KEY, layoutOverride);
+      else localStorage.removeItem(LAYOUT_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+  });
   let virtualizer = $state<Virtualizer>();
   let workerPool = $state<WorkerPoolManager>();
   let themeType = $state<"light" | "dark">(
@@ -50,6 +80,7 @@
   let lastPrefetchSignature = "";
   let prefetchController: AbortController | undefined;
   let observedAuthority = "";
+  let lastScrolledTargetKey = "";
   let managedPrefetches: Array<{
     signature: string;
     queryKey: ReturnType<typeof gitDiffQueryKey>;
@@ -85,13 +116,14 @@
 
   async function prefetchWithinBudget(
     candidates: GitDiffTarget[], controller: AbortController,
-    requestedProjectId: string, requestedSnapshotId: string
+    requestedProjectId: string, requestedSnapshotId: string, requestedIssueId: string
   ) {
     let retainedBytes = pruneManagedPrefetches();
     for (const candidate of candidates) {
       if (controller.signal.aborted || document.hidden) return;
       const queryKey = gitDiffQueryKey({
         projectId: requestedProjectId,
+        issueId: requestedIssueId,
         snapshotId: requestedSnapshotId,
         repositoryId: candidate.repository.id,
         repositoryGeneration: candidate.repository.generation,
@@ -118,6 +150,7 @@
             changeId: candidate.change.id,
             context: 3,
             allowLarge: false,
+            issueId: requestedIssueId || undefined,
             signal: typeof AbortSignal.any === "function"
               ? AbortSignal.any([signal, controller.signal])
               : controller.signal
@@ -238,10 +271,24 @@
   });
 
   $effect(() => {
-    const authority = `${projectId}\u0000${snapshotId}`;
+    const authority = `${projectId}\u0000${issueId}\u0000${snapshotId}`;
     if (authority !== observedAuthority) {
+      const hadAuthority = Boolean(observedAuthority);
       observedAuthority = authority;
-      mounted = {};
+      if (hadAuthority) {
+        mounted = {};
+        if (lazyObserver) {
+          for (const node of pendingLazyNodes.keys()) {
+            lazyObserver.unobserve(node);
+            lazyObserver.observe(node);
+          }
+        } else if (typeof IntersectionObserver === "undefined") {
+          queueMicrotask(() => {
+            if (observedAuthority !== authority) return;
+            for (const key of pendingLazyNodes.values()) mountTarget(key);
+          });
+        }
+      }
       lastPrefetchSignature = "";
       prefetchController?.abort();
       pruneManagedPrefetches(true);
@@ -254,16 +301,50 @@
       )
       .filter((candidate) => !target || targetKey(candidate) !== targetKey(target))
       .slice(0, 25);
-    const signature = `${projectId}:${snapshotId}:${candidates.map(targetKey).join("|")}`;
+    const signature = `${projectId}:${issueId}:${snapshotId}:${candidates.map(targetKey).join("|")}`;
     if (!projectId || !snapshotId || !candidates.length || signature === lastPrefetchSignature || document.hidden) return;
     lastPrefetchSignature = signature;
     prefetchController?.abort();
     const controller = new AbortController();
     prefetchController = controller;
-    void prefetchWithinBudget(candidates, controller, projectId, snapshotId);
+    void prefetchWithinBudget(candidates, controller, projectId, snapshotId, issueId);
   });
 
+  // In stacked mode, scroll the newly selected file's diff card into view.
+  $effect(() => {
+    if (mode !== "stacked" || !target || !scroller) {
+      lastScrolledTargetKey = "";
+      return;
+    }
+    const key = targetKey(target);
+    if (key === lastScrolledTargetKey) return;
+    lastScrolledTargetKey = key;
+    mountTarget(key);
+    const container = scroller;
+    void tick().then(() => {
+      const card = Array.from(container.querySelectorAll<HTMLElement>("[data-lazy-diff-key]"))
+        .find((el) => el.getAttribute("data-lazy-diff-key") === key);
+      if (typeof card?.scrollIntoView === "function") {
+        card.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+    });
+  });
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const targetEl = event.target as HTMLElement | null;
+    if (targetEl && (targetEl.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(targetEl.tagName))) return;
+    if (event.key === "[" && onPrev && currentIndex > 0) {
+      event.preventDefault();
+      onPrev();
+    } else if (event.key === "]" && onNext && currentIndex >= 0 && currentIndex < totalFiles - 1) {
+      event.preventDefault();
+      onNext();
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <section bind:this={shell} class="flex h-full min-h-0 min-w-0 flex-col bg-surface" aria-label={t("changes.diffPane")}>
   <div class="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3">
@@ -276,10 +357,35 @@
     {:else}
       <span class="min-w-0 flex-1 truncate text-center text-[10px] text-muted">{layoutOverride ? t("changes.manualLayout") : t("changes.autoLayout")}</span>
     {/if}
+    {#if totalFiles > 0 && currentIndex >= 0 && (onPrev || onNext)}
+      <div class="inline-flex shrink-0 items-center gap-0.5 rounded-sm border border-border bg-surface-subtle p-0.5">
+        <button
+          type="button"
+          class="inline-grid size-6 cursor-pointer place-items-center rounded-[5px] border-0 bg-transparent text-muted hover:bg-surface hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label={t("work.previous")}
+          title={`${t("work.previous")} ([)`}
+          disabled={currentIndex <= 0}
+          onclick={() => onPrev?.()}
+        >
+          <ChevronLeft size={13} />
+        </button>
+        <span class="px-1.5 text-[10px] tabular-nums text-muted">{currentIndex + 1} / {totalFiles}</span>
+        <button
+          type="button"
+          class="inline-grid size-6 cursor-pointer place-items-center rounded-[5px] border-0 bg-transparent text-muted hover:bg-surface hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label={t("work.next")}
+          title={`${t("work.next")} (])`}
+          disabled={currentIndex >= totalFiles - 1}
+          onclick={() => onNext?.()}
+        >
+          <ChevronRight size={13} />
+        </button>
+      </div>
+    {/if}
     <div class="inline-flex items-center rounded-sm border border-border bg-surface-subtle p-0.5" aria-label={t("changes.diffLayout")}>
       <button type="button" class="inline-grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 {layoutOverride === null ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted hover:text-text'}" title={t("changes.autoLayout")} aria-label={t("changes.autoLayout")} aria-pressed={layoutOverride === null} onclick={() => (layoutOverride = null)}><Wand2 size={13} /></button>
-      <button type="button" class="inline-grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 {layout === 'unified' ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted hover:text-text'}" title={t("changes.unified")} aria-label={t("changes.unified")} aria-pressed={layout === "unified"} onclick={() => (layoutOverride = "unified")}><Rows3 size={13} /></button>
-      <button type="button" class="inline-grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 {layout === 'split' ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted hover:text-text'}" title={t("changes.split")} aria-label={t("changes.split")} aria-pressed={layout === "split"} onclick={() => (layoutOverride = "split")}><Columns2 size={13} /></button>
+      <button type="button" class="inline-grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 {layoutOverride === 'unified' ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted hover:text-text'}" title={t("changes.unified")} aria-label={t("changes.unified")} aria-pressed={layoutOverride === "unified"} onclick={() => (layoutOverride = "unified")}><Rows3 size={13} /></button>
+      <button type="button" class="inline-grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 {layoutOverride === 'split' ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted hover:text-text'}" title={t("changes.split")} aria-label={t("changes.split")} aria-pressed={layoutOverride === "split"} onclick={() => (layoutOverride = "split")}><Columns2 size={13} /></button>
     </div>
   </div>
 
@@ -294,15 +400,15 @@
       {:else if mode === "single"}
         {#if ready}
           {#key targetKey(target)}
-            <GitDiffCard {projectId} {snapshotId} {target} {layout} {themeType} {virtualizer} {workerPool} {onSnapshotError} />
+            <GitDiffCard {projectId} {issueId} {snapshotId} {target} {layout} {themeType} {virtualizer} {workerPool} {onSnapshotError} />
           {/key}
         {/if}
       {:else}
         {#each stackTargets as item (targetKey(item))}
           {@const key = targetKey(item)}
-          <div class="min-h-[180px] scroll-mt-[300px]" use:observeLazy={key}>
+          <div class="min-h-[180px] scroll-mt-3" use:observeLazy={key}>
             {#if mounted[key] && ready}
-              <GitDiffCard projectId={projectId} snapshotId={snapshotId} target={item} {layout} {themeType} {virtualizer} {workerPool} {onSnapshotError} />
+              <GitDiffCard projectId={projectId} {issueId} snapshotId={snapshotId} target={item} {layout} {themeType} {virtualizer} {workerPool} {onSnapshotError} />
             {:else}
               <div class="grid min-h-[180px] place-content-center rounded-md border border-border bg-surface text-xs text-muted">{t("changes.lazyDiff")}</div>
             {/if}

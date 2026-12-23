@@ -1,19 +1,24 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, LoaderCircle } from "lucide-svelte";
+  import { Check, ChevronDown, ChevronRight, CircleAlert, LoaderCircle, X } from "lucide-svelte";
+  import { api } from "../lib/api";
   import { BoundedRunEventBuffer } from "../lib/activityEvents";
   import { projectRunActivity } from "../lib/runActivityProjection";
   import { compactionPresentation, settledActivityStatus } from "../lib/compaction";
   import { subscribeRunEvents } from "../lib/runEventStream";
   import { diagnosticText, isFailureEvent } from "../lib/runDiagnostics";
-  import type { RunEvent } from "../lib/types";
+  import type { Approval, Page, RunEvent } from "../lib/types";
   import { t } from "../lib/i18n.svelte";
+  import { toastError } from "../lib/toast.svelte";
+  import { Button } from "../ui";
   import AgentActivityRow from "./AgentActivityRow.svelte";
+  import ContextUsageRing from "./ContextUsageRing.svelte";
   import RichText from "./RichText.svelte";
 
-  let { runId, active, publishedBody = "", onSettled, onUpdate }: {
+  let { runId, active, publishedBody = "", model = "", onSettled, onUpdate }: {
     runId: string;
     active: boolean;
     publishedBody?: string;
+    model?: string;
     onSettled?: () => void;
     onUpdate?: () => void;
   } = $props();
@@ -22,34 +27,103 @@
   let evicted = $state(0);
   let streamState = $state("connecting");
   let terminalSeen = $state(false);
+  let pendingApprovals = $state<Approval[]>([]);
+  let decidingApprovalId = $state("");
+  let approvalGeneration = 0;
   const running = $derived(active && !terminalSeen);
   const rec = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
   const str = (value: unknown) => typeof value === "string" ? value : "";
   const json = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value, null, 2);
 
+  function approvalDetail(item: Approval): { primary: string; cwd: string } {
+    const action = rec(item.normalized_action);
+    const primary =
+      str(action.command).trim() ||
+      str(action.cmd).trim() ||
+      str(action.file_path).trim() ||
+      str(action.filePath).trim() ||
+      str(action.path).trim() ||
+      str(action.summary).trim() ||
+      str(action.description).trim() ||
+      item.action_kind;
+    const cwd = str(action.cwd).trim();
+    return { primary, cwd: cwd && cwd !== primary ? cwd : "" };
+  }
+
+  async function refreshApprovals(targetRunId = runId) {
+    const gen = ++approvalGeneration;
+    try {
+      const page = await api<Page<Approval>>("/approvals?status=pending");
+      if (gen !== approvalGeneration || targetRunId !== runId || terminalSeen) return;
+      pendingApprovals = (page.items ?? []).filter((item) => item.run_id === targetRunId && item.status === "pending");
+    } catch {
+      // Non-fatal; global approval badge remains available.
+    }
+  }
+
+  async function decide(item: Approval, decision: "approved" | "denied") {
+    if (decidingApprovalId) return;
+    const targetRunId = runId;
+    decidingApprovalId = item.id;
+    try {
+      await api<Approval>(`/approvals/${encodeURIComponent(item.id)}/decisions`, {
+        method: "POST",
+        body: {
+          expected_version: item.version,
+          action_digest: item.action_digest,
+          decision,
+          scope: "once"
+        }
+      });
+      if (targetRunId === runId) {
+        pendingApprovals = pendingApprovals.filter((entry) => entry.id !== item.id);
+      }
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : t("common.error"));
+      await refreshApprovals(targetRunId);
+    } finally {
+      decidingApprovalId = "";
+    }
+  }
+
   $effect(() => { if (active) opened = true; });
   $effect(() => { void events.length; void publishedBody; onUpdate?.(); });
   $effect(() => {
     if (!opened || !runId) return;
+    const currentRunId = runId;
+    approvalGeneration++;
     terminalSeen = false;
+    pendingApprovals = [];
+    if (active) {
+      void refreshApprovals(currentRunId);
+    }
     const buffer = new BoundedRunEventBuffer();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => { events = buffer.values(); evicted = buffer.evictedCount; flushTimer = undefined; };
     const stop = subscribeRunEvents({
-      runId,
+      runId: currentRunId,
       onEvent: (event) => {
         buffer.upsert(event);
+        if (event.event_type === "approval.requested") {
+          void refreshApprovals(currentRunId);
+        }
         if (!flushTimer) flushTimer = setTimeout(flush, 50);
       },
       onState: (state) => { streamState = state; },
       onTerminal: () => {
+        approvalGeneration++;
         terminalSeen = true;
+        pendingApprovals = [];
         if (flushTimer) clearTimeout(flushTimer);
         flush();
         onSettled?.();
       }
     });
-    return () => { if (flushTimer) clearTimeout(flushTimer); stop(); };
+    return () => {
+      approvalGeneration++;
+      if (flushTimer) clearTimeout(flushTimer);
+      stop();
+    };
   });
 
   const rows = $derived.by(() => {
@@ -85,8 +159,6 @@
           status: retry ? settledActivityStatus("running", running) : "failed" });
       }
     }
-    // The published body represents one answer, not every earlier message with
-    // identical text (for example a repeated answer on either side of a tool).
     const published = publishedBody.trim();
     let duplicate = -1;
     if (!active && published) {
@@ -102,9 +174,12 @@
 </script>
 
 <div class="grid min-w-0 gap-1.5" data-run-activity={runId}>
-  <button type="button" class="flex items-center gap-1 border-0 bg-transparent p-0 text-left text-2xs text-muted" aria-expanded={opened} onclick={() => { opened = !opened; }}>
-    {#if opened}<ChevronDown size={11} />{:else}<ChevronRight size={11} />{/if}{t("issues.sessionOutput")}
-  </button>
+  <div class="flex min-w-0 items-center justify-between gap-2">
+    <button type="button" class="flex items-center gap-1 border-0 bg-transparent p-0 text-left text-2xs text-muted" aria-expanded={opened} onclick={() => { opened = !opened; }}>
+      {#if opened}<ChevronDown size={11} />{:else}<ChevronRight size={11} />{/if}{t("issues.sessionOutput")}
+    </button>
+    <ContextUsageRing {events} {model} focusRunId={runId} compact />
+  </div>
   {#if opened}
     {#if evicted}<p role="status" class="m-0 text-2xs text-warning">{t("issues.activityHistoryLimited", { count: evicted })}</p>{/if}
     {#if running && streamState === "retrying"}<span role="status" class="text-2xs text-warning">{t("issues.sessionRetrying")}</span>{/if}
@@ -114,6 +189,31 @@
       {:else}
         <AgentActivityRow kind={row.kind} label={row.label} text={row.text} detail={row.detail} status={row.status} occurredAt={row.time} />
       {/if}
+    {/each}
+    {#each pendingApprovals as item (item.id)}
+      {@const detail = approvalDetail(item)}
+      <div class="grid min-w-0 gap-2 overflow-hidden rounded-md border border-warning/35 bg-warning-subtle px-2.5 py-2 text-2xs">
+        <div class="flex min-w-0 items-start gap-2">
+          <CircleAlert size={13} class="mt-0.5 shrink-0 text-warning" />
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="rounded border border-warning/35 bg-surface/70 px-1.5 py-0.5 font-mono text-[10px] text-warning">{item.action_kind}</span>
+              {#if detail.cwd}
+                <span class="min-w-0 truncate font-mono text-[10px] text-muted" title={detail.cwd}>{detail.cwd}</span>
+              {/if}
+            </div>
+            <code class="mt-1 block max-h-24 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-text">{detail.primary}</code>
+          </div>
+        </div>
+        <div class="flex justify-end gap-1.5">
+          <Button controlSize="sm" type="button" disabled={decidingApprovalId === item.id} onclick={() => decide(item, "denied")}>
+            <X size={11} />{t("issues.denyAction")}
+          </Button>
+          <Button variant="primary" controlSize="sm" type="button" disabled={decidingApprovalId === item.id} onclick={() => decide(item, "approved")}>
+            <Check size={11} />{t("issues.allowAction")}
+          </Button>
+        </div>
+      </div>
     {/each}
     {#if running}<span class="inline-flex items-center gap-1 text-2xs text-muted"><LoaderCircle size={11} class="animate-spin" />{t("conversations.working")}</span>{/if}
   {/if}

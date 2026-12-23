@@ -157,9 +157,11 @@ func createSQLiteScheduledIssueRunTx(ctx context.Context, tx *sql.Tx, task domai
 		VALUES (?, ?, 'agent', ?)`, mentionID, commentID, task.AgentID); err != nil {
 		return domain.Run{}, err
 	}
-	if seed := sqliteScheduleTitleSeed(task.Prompt); seed != "" {
-		if err := queueAutoTitleTx(ctx, tx, userID, "issue", issueID, seed); err != nil {
-			return domain.Run{}, err
+	if task.IssueMode != "existing" {
+		if seed := sqliteScheduleTitleSeed(task.Prompt); seed != "" {
+			if err := queueAutoTitleTx(ctx, tx, userID, "issue", issueID, seed); err != nil {
+				return domain.Run{}, err
+			}
 		}
 	}
 	input, err := sqliteScheduledMentionInput(ctx, tx, issueID, commentID, body.String())

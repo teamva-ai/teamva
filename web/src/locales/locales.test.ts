@@ -10,6 +10,12 @@ import esES from "./es-ES.json";
 import ptBR from "./pt-BR.json";
 import ruRU from "./ru-RU.json";
 import { issueWorkTranslations } from "./issueWork";
+import {
+  composerToolsTranslations,
+  contextUsageTranslations,
+  gitOpsTranslations,
+  quickApprovalTranslations
+} from "./contextUsage";
 
 function flatten(node: unknown, prefix = "", result: Record<string, string> = {}) {
   if (typeof node === "string") {
@@ -77,5 +83,27 @@ describe("locale resources", () => {
     expect(zhTW.shell.changes).toBe("變更");
     expect(zhTW.changes.title).toBe("變更");
     expect(zhTW.changes.description).not.toContain("絕對路徑");
+  });
+
+  it("keeps contextUsage, quickApproval, composerTools, and gitOps symmetric across all nine locales", () => {
+    for (const bundle of [
+      contextUsageTranslations,
+      quickApprovalTranslations,
+      composerToolsTranslations,
+      gitOpsTranslations
+    ]) {
+      const ref = bundle["en-US"];
+      expect(Object.keys(bundle)).toHaveLength(9);
+      for (const pack of Object.values(bundle)) {
+        expect(Object.keys(pack).sort()).toEqual(Object.keys(ref).sort());
+        for (const [key, value] of Object.entries(ref)) {
+          const translated = pack[key];
+          expect(translated).toBeTruthy();
+          expect(translated.match(/\{\{\w+\}\}/g)?.sort() ?? []).toEqual(
+            value.match(/\{\{\w+\}\}/g)?.sort() ?? []
+          );
+        }
+      }
+    }
   });
 });

@@ -17,7 +17,9 @@
     "darkMode": "Modo oscuro",
     "lightMode": "Modo claro",
     "confirmDelete": "¿Eliminar? Esta acción no se puede deshacer.",
-    "unsavedChanges": "Hay cambios sin guardar. ¿Salir de todos modos?"
+    "unsavedChanges": "Hay cambios sin guardar. ¿Salir de todos modos?",
+    "error": "Error",
+    "empty": "Vacío"
   },
   "status": {
     "idle": "Idle",
@@ -125,7 +127,8 @@
     "recentActivity": "Actualizaciones recientes",
     "title": "Resumen",
     "noProjectNote": "No hay notas del proyecto",
-    "newIssue": "Nueva tarea"
+    "newIssue": "Nueva tarea",
+    "openTasks": "Tareas abiertas"
   },
   "resources": {
     "notFound": "No se encontró este recurso en el proyecto",
@@ -141,6 +144,8 @@
     "path": "Camino",
     "status": "Situación",
     "updatedAt": "Actualizado",
+    "browse": "Explorar",
+    "operations": "Acciones",
     "open": "Abierto",
     "openWith": "Directorio de código abierto",
     "openCodeDirectory": "Abrir el directorio de código con una aplicación local",
@@ -532,7 +537,41 @@
     "computerUseInstalled": "open-computer-use {{version}} instalado",
     "computerUseInstallHint": "Si no está instalado, instálalo arriba; open-computer-use solicitará acceso a Accesibilidad y Grabación de pantalla.",
     "computerUseInstalling": "Instalando…",
-    "computerUseNotInstalled": "open-computer-use no está instalado"
+    "computerUseNotInstalled": "open-computer-use no está instalado",
+    "approvalMode": "Aprobación de comandos y herramientas",
+    "approvalModeHint": "Controla si los agentes piden confirmación antes de ejecutar comandos o editar archivos",
+    "approvalFullAccess": "Acceso completo (predeterminado)",
+    "approvalAutoEdits": "Aceptar ediciones, aprobar comandos",
+    "approvalSupervised": "Supervisado (aprobar ediciones y comandos)",
+    "relayTab": "Relé E2E",
+    "relayTitle": "Relé cifrado E2E (acceso público)",
+    "relayDesc": "Expone tu Teamva local mediante un relé ciego en Rust autohospedado (relay/). El cifrado E2E (X25519 + PSK + AES-256-GCM) solo se descifra entre el cliente y el host.",
+    "relayStatusLabel": "Estado: ",
+    "relayStatusConnected": "Conectado",
+    "relayStatusReconnecting": "Reconectando…",
+    "relayStatusDisabled": "Desactivado",
+    "relayEnableToggle": "Activar relé cifrado E2E",
+    "relayUrl": "URL pública del relé",
+    "relayUrlHint": "Admite wss://, ws://, https:// o http://",
+    "relayTunnelId": "ID del túnel",
+    "relayTunnelIdHint": "4–64 caracteres: letras, dígitos, - o _",
+    "relayHostToken": "Token de registro del host (opcional)",
+    "relayHostTokenHint": "Solo necesario si el relé usa --token; déjalo vacío para conservarlo",
+    "relayPassphrase": "Frase de emparejamiento E2E",
+    "relayPassphraseHint": "Mínimo 8 caracteres; guardada localmente (0600) y nunca enviada al relé",
+    "relayKeepSecret": "Configurado; dejar vacío para conservar",
+    "relaySave": "Guardar configuración del relé",
+    "relaySavedEnabled": "Guardado y túnel de relé E2E iniciado",
+    "relaySavedDisabled": "Relé E2E desactivado",
+    "relayClientCmdTitle": "Comando de proxy nativo (inmune a MITM con CA maliciosa)",
+    "relayBrowserUrlTitle": "URL directa de navegador (requiere --web-dir en el relé)",
+    "relayCopy": "Copiar",
+    "relayCopied": "Copiado",
+    "relayConnectTitle": "Conectar mediante relé cifrado E2E",
+    "relayConnectDesc": "Establece un túnel WebCrypto cifrado de extremo a extremo (X25519 + PSK + AES-256-GCM) directamente con tu host Teamva local.",
+    "relayConnectAction": "Conectar y abrir el espacio de trabajo",
+    "relayConnecting": "Autenticando…",
+    "relayMissingFields": "Completa la URL del relé, el ID del túnel y la frase secreta"
   },
   "logs": {
     "title": "Registros",
@@ -556,6 +595,20 @@
   "audit": {
     "user": {
       "preferences_updated": "Preferencias actualizadas del usuario"
+    },
+    "programming_tool": {
+      "executable_updated": "Ruta del ejecutable de la herramienta actualizada"
+    },
+    "relay": {
+      "updated": "Configuración del relé E2E actualizada"
+    },
+    "git": {
+      "committed": "Cambios de Git confirmados",
+      "worktree_merged": "Rama aislada fusionada",
+      "pr_created": "Pull request creada"
+    },
+    "checkpoint": {
+      "rolled_back": "Punto de control revertido"
     }
   },
   "errors": {
@@ -644,10 +697,10 @@
     "disabled": "Discapacitados",
     "edit": "Editar",
     "deleteAgent": "Eliminar el agente",
-    "deleteConfirm": "Eliminar agente \"{name}\"?",
+    "deleteConfirm": "Eliminar agente \"{{name}}\"?",
     "needComputerTitle": "Seleccione la computadora",
-    "permissionProvider": "Siga al proveedor",
-    "permissionModeHint": "Las aprobaciones de la herramienta siguen la política nativa Codex / OpenCode: los comandos autorizados por el proveedor funcionan directamente, y una tarea pregunta sólo cuando el proveedor lo hace.",
+    "permissionProvider": "Sigue el modo de aprobación global",
+    "permissionModeHint": "Codex, OpenCode y Antigravity siguen el modo de aprobación global de la barra superior o Ajustes; las acciones que requieren revisión solicitan confirmación en la tarea.",
     "softwareLockedHint": "No se puede cambiar tras la creación; crea un Agent nuevo para cambiar de software.",
     "unsaved": "Cambios sin guardar"
   },
@@ -683,6 +736,8 @@
     "supportedList": "Herramientas de codificación compatibles",
     "codexDesc": "Agente de codificación local de OpenAI",
     "openCodeDesc": "Agente de codificación local de código abierto con runtime integrado",
+    "antigravityDesc": "Agente de codificación local de Google DeepMind (Antigravity CLI)",
+    "piDesc": "Agente ligero de programación en terminal de código abierto (Pi CLI)",
     "columns": {
       "tool": "Herramienta de codificación",
       "status": "Estado / conexión",
@@ -730,6 +785,20 @@
         "health": "Comprobar el estado del servicio OpenCode",
         "authentication": "Comprobar las conexiones de Provider",
         "models": "Listar los modelos disponibles"
+      },
+      "antigravity": {
+        "executable": "Buscar el ejecutable Antigravity CLI",
+        "version": "Leer la versión de Antigravity",
+        "server": "Comprobar el servicio ACP de Antigravity",
+        "authentication": "Comprobar la sesión de Antigravity",
+        "models": "Listar los modelos disponibles"
+      },
+      "pi": {
+        "executable": "Buscar el ejecutable Pi",
+        "version": "Leer la versión de Pi",
+        "server": "Comprobar el entorno RPC de Pi",
+        "authentication": "Comprobar credenciales del proveedor",
+        "models": "Listar los modelos disponibles"
       }
     },
     "runtimeTitle": "Runtimes de las herramientas de programación",
@@ -749,6 +818,9 @@
     "executableUnavailable": "Este runtime no admite rutas de ejecutable personalizadas."
   },
   "issues": {
+    "waitingApproval": "Esperando aprobación",
+    "toolArgs": "Argumentos",
+    "toolOutput": "Resultado",
     "draftAttachmentsLimit": "Se agotó el límite de imágenes de borradores. Elimina imágenes sin enviar de otras sesiones e inténtalo de nuevo.",
     "noPendingApprovals": "No hay aprobaciones pendientes",
     "summaryMissing": "El Agent no publicó un resumen público. Abre la sesión para revisar el resultado.",
@@ -761,11 +833,11 @@
     "titleField": "Título",
     "editTitle": "Editar título de la tarea",
     "descriptionField": "Descripción",
-    "createWorktree": "Git worktree hint",
-    "worktreeDesc": "Cuando se comprueba, los agentes son impulsados a crear un Git worktree dedicado antes de tocar el repo y reportar su camino en un comentario.",
-    "worktreeHint": "El proyecto tiene un directorio de código Git; pista de worktree está disponible",
+    "createWorktree": "Usar rama Git aislada (Worktree)",
+    "worktreeDesc": "Crea automáticamente un directorio Git worktree dedicado para esta tarea, evitando conflictos entre tareas paralelas y permitiendo fusionar o abrir PR al terminar.",
+    "worktreeHint": "Repositorio Git detectado — rama worktree aislada disponible",
     "worktreeDisabledHint": "Bind al menos un directorio de código Git para habilitar este",
-    "worktreeEnabled": "Git pista de árbol de trabajo habilitado",
+    "worktreeEnabled": "Rama Git aislada",
     "count": "Tareas {{count}}",
     "listLabel": "Lista de tareas",
     "noIssues": "No hay tareas todavía",

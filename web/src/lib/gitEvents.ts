@@ -1,4 +1,5 @@
 import { apiBaseURL } from "./api";
+import { createEventSource, isRelayActive, wasRelayMode, type EventSourceLike } from "./relay";
 import type { GitRepositoryEvent } from "./gitChanges";
 
 export type GitEventConnectionState =
@@ -9,15 +10,16 @@ export type GitEventConnectionState =
 
 export function subscribeGitRepositoryEvents(options: {
   projectId: string;
+  issueId?: string;
   onEvent: (event: GitRepositoryEvent) => void;
   onState: (state: GitEventConnectionState) => void;
 }): () => void {
-  if (typeof EventSource === "undefined") {
+  if (typeof EventSource === "undefined" && !isRelayActive() && !wasRelayMode()) {
     options.onState({ kind: "unsupported" });
     return () => {};
   }
 
-  let source: EventSource | undefined;
+  let source: EventSourceLike | null | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let attempt = 0;
@@ -38,10 +40,11 @@ export function subscribeGitRepositoryEvents(options: {
   const connect = () => {
     if (stopped) return;
     options.onState({ kind: "connecting" });
-    source = new EventSource(
-      `${apiBaseURL}/projects/${encodeURIComponent(options.projectId)}/git/events`,
-      { withCredentials: true }
+    const qs = options.issueId ? `?issue_id=${encodeURIComponent(options.issueId)}` : "";
+    source = createEventSource(
+      `${apiBaseURL}/projects/${encodeURIComponent(options.projectId)}/git/events${qs}`
     );
+    if (!source) return;
     source.addEventListener("open", () => {
       if (stopped) return;
       attempt = 0;

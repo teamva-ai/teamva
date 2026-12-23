@@ -24,7 +24,8 @@
 <style>
   .theme-card { position:relative; display:grid; min-width:0; gap:0; padding:5px; text-align:left; cursor:pointer; border:1px solid var(--color-border); border-radius:12px; color:var(--color-text); background:var(--color-surface); transition:border-color 120ms,background 120ms; scroll-margin-block:12px 88px; }
   .theme-card:hover { border-color:var(--color-border-strong); background:var(--color-surface-hover); }
-  .theme-card.selected { border-color:var(--color-accent-text); box-shadow:0 0 0 1px var(--color-accent-text); }
+  .theme-card.selected { border-width:2px; border-color:var(--color-accent-text); padding:4px; }
+  .theme-card:focus-visible { border-color:var(--color-control-focus); background:var(--color-surface-hover); }
   .theme-card__scene { display:block; overflow:hidden; height:100px; border:1px solid var(--preview-border); border-radius:8px; background:var(--preview-canvas); }
   .theme-card__toolbar { display:flex; align-items:center; gap:3px; height:17px; padding:0 7px; border-bottom:1px solid var(--preview-border); background:var(--preview-surface); }
   .theme-card__toolbar i { width:3px; height:3px; border-radius:50%; background:var(--preview-muted); opacity:.55; }

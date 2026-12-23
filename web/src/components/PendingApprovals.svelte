@@ -3,6 +3,8 @@
   import { createMutation, createQuery } from "@tanstack/svelte-query";
   import { BellRing } from "lucide-svelte";
   import { api } from "../lib/api";
+  import { notifyIfUnfocused } from "../lib/notifications";
+  import { isRelayActive } from "../lib/relay";
   import { t } from "../lib/i18n.svelte";
   import { location, navigate } from "../lib/router.svelte";
   import { queryClient } from "../lib/query";
@@ -19,9 +21,22 @@
     queryKey: ["approvals", "pending", "global"],
     queryFn: ({ signal }) => api<Page<Approval>>("/approvals?status=pending", { signal }),
     retry: false,
-    refetchInterval: 5_000
+    refetchInterval: isRelayActive() ? 15_000 : 5_000
   }));
   const pending = $derived(approvals.data?.items ?? []);
+  const notifiedApprovalIds = new Set<string>();
+  $effect(() => {
+    for (const item of pending) {
+      if (item.status === "pending" && !notifiedApprovalIds.has(item.id)) {
+        notifiedApprovalIds.add(item.id);
+        notifyIfUnfocused(
+          t("notifications.approvalTitle"),
+          t("notifications.approvalBody", { action: item.action_kind }),
+          { tag: `approval:${item.id}`, onClick: () => void review(item) }
+        );
+      }
+    }
+  });
   const decide = createMutation<Approval, Error, { item: Approval; decision: "approved" | "denied" }>(() => ({
     mutationFn: ({ item, decision }) => api<Approval>(`/approvals/${encodeURIComponent(item.id)}/decisions`, {
       body: { expected_version: item.version, action_digest: item.action_digest, decision, scope: "once" }

@@ -110,12 +110,34 @@ type StartRunPayload struct {
 	WorktreeHint    bool           `json:"worktree_hint,omitempty"`
 	NativeSessionID string         `json:"native_session_id,omitempty"`
 	ReadOnly        bool           `json:"read_only"`
+	// PlanMode marks an Issue planning run whose filesystem/shell tools remain
+	// strictly read-only while Issue comment tools remain available to publish
+	// the resulting plan onto the Issue timeline.
+	PlanMode bool `json:"plan_mode,omitempty"`
 	// ComputerUse 为该 Run 的 Provider 实例注入 open-computer-use 官方
 	// MCP（Accessibility 元素树 + 截图），由每次 Run 的实例配置携带。
 	ComputerUse bool `json:"computer_use,omitempty"`
 	// DisableTools creates an isolated evaluation run with no Issue bridge.
 	// It is used by the goal auditor so model output cannot mutate task state.
 	DisableTools bool `json:"disable_tools,omitempty"`
+	// ApprovalMode controls native provider permission handling:
+	// "full_access" (default), "auto_edits", or "supervised".
+	ApprovalMode string `json:"approval_mode,omitempty"`
+}
+
+const (
+	ApprovalModeFullAccess = "full_access"
+	ApprovalModeAutoEdits  = "auto_edits"
+	ApprovalModeSupervised = "supervised"
+)
+
+func NormalizeApprovalMode(value string) string {
+	switch value {
+	case ApprovalModeAutoEdits, ApprovalModeSupervised:
+		return value
+	default:
+		return ApprovalModeFullAccess
+	}
 }
 
 // SteerRunPayload appends a user instruction to the provider's currently

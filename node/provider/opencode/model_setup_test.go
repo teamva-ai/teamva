@@ -208,6 +208,34 @@ func TestModelSetupHelloHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestModelSetupSupportsOpenAIReasoningModelsAndReasoningOnlyResponses(t *testing.T) {
+	isolateUserHomes(t)
+	for _, modelName := range []string{"o1", "o3-mini", "o4-mini", "gpt-5", "gpt-5-mini"} {
+		t.Run(modelName, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if _, hasLegacy := body["max_tokens"]; hasLegacy {
+					t.Errorf("reasoning model %s must not receive max_tokens: %+v", modelName, body)
+				}
+				if body["max_completion_tokens"] != float64(512) {
+					t.Errorf("expected max_completion_tokens=512, got %+v", body["max_completion_tokens"])
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":""}}],"usage":{"completion_tokens":512,"completion_tokens_details":{"reasoning_tokens":512}}}`))
+			}))
+			defer server.Close()
+			res, err := (modelSetup{}).Test(t.Context(), nodeprotocol.ModelProviderInput{
+				PresetID: "openai", BaseURL: server.URL, Model: modelName, APIKey: "sk-test-only",
+			})
+			if err != nil || !res.OK || res.Code != "success" {
+				t.Fatalf("reasoning model %s failed validation: res=%+v err=%v", modelName, res, err)
+			}
+		})
+	}
+}
+
 func TestBundledModelSetupCatalogUsesManagedProvider(t *testing.T) {
 	if os.Getenv("TEAMVA_OPENCODE_TEST") != "1" {
 		t.Skip("set TEAMVA_OPENCODE_TEST=1 for bundled no-model catalog verification")

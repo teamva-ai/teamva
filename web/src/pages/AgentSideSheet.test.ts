@@ -1544,9 +1544,9 @@ describe("AgentSideSheet", () => {
     expect(row).not.toBeNull();
     expect(row).toBeEnabled();
     await fireEvent.click(row!);
-    expect(await screen.findByText(/参数/)).toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(t("issues.toolArgs")))).toBeInTheDocument();
     expect(screen.getAllByText(/读取任务上下文/).length).toBeGreaterThan(1);
-    expect(screen.getByText(/返回/)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(t("issues.toolOutput")))).toBeInTheDocument();
     expect(screen.getByText(/任务标题/)).toBeInTheDocument();
   });
 

@@ -266,8 +266,9 @@ func (b *FileBridge) Run(ctx context.Context) {
 				continue
 			}
 			for _, request := range requests {
-				b.handleRequest(ctx, request)
-				delete(seen, request.key())
+				if b.handleRequest(ctx, request) {
+					delete(seen, request.key())
+				}
 			}
 		}
 	}
@@ -344,24 +345,31 @@ func (b *FileBridge) openToolDirectory(tool string) (*os.File, error) {
 	return directory, nil
 }
 
-func (b *FileBridge) handleRequest(ctx context.Context, request fileBridgeRequest) {
+func (b *FileBridge) handleRequest(ctx context.Context, request fileBridgeRequest) bool {
 	directory, err := b.openToolDirectory(request.tool)
 	if err != nil {
-		return
+		return true
 	}
 	defer directory.Close()
 	responseExists, err := bridgeResponseExistsAt(directory, request.name+".response.json")
 	if err != nil || responseExists {
-		return
+		return true
 	}
 	requestID := strings.TrimSuffix(request.name, ".json")
 	if err := ctx.Err(); err != nil {
 		b.writeResponse(directory, request.tool, request.name, requestID, false, "request_cancelled", "工具请求已取消", nil)
-		return
+		return true
 	}
 	payload, err := readBridgeRequestAt(directory, request.name, 1<<20)
 	if err != nil {
-		return
+		if !errors.Is(err, os.ErrNotExist) {
+			_ = b.writeResponse(directory, request.tool, request.name, requestID, false, "invalid_request", "工具请求无法读取或超过 1 MiB 大小限制", nil)
+			b.reportToolCall(request.tool, requestID, "failed", map[string]any{
+				"error": "工具请求无法读取或超过 1 MiB 大小限制",
+			})
+			return false
+		}
+		return true
 	}
 	var input map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -374,14 +382,14 @@ func (b *FileBridge) handleRequest(ctx context.Context, request fileBridgeReques
 		b.reportToolCall(request.tool, requestID, "failed", map[string]any{
 			"error": "工具请求 JSON 无效",
 		})
-		return
+		return true
 	}
 	if b.broker == nil {
 		b.writeResponse(directory, request.tool, request.name, requestID, false, "tool_unavailable", "工具通道未就绪", nil)
 		b.reportToolCall(request.tool, requestID, "failed", map[string]any{
 			"error": "工具通道未就绪",
 		})
-		return
+		return true
 	}
 	b.reportToolCall(request.tool, requestID, "running", map[string]any{
 		"input": bridgeInputSummary(request.tool, input),
@@ -398,19 +406,20 @@ func (b *FileBridge) handleRequest(ctx context.Context, request fileBridgeReques
 			"input": bridgeInputSummary(request.tool, input), "error": bridgeEventError(request.tool, err),
 			"duration_ms": durationMs,
 		})
-		return
+		return true
 	}
 	if err := b.writeResponse(directory, request.tool, request.name, requestID, true, "", "", data); err != nil {
 		b.reportToolCall(request.tool, requestID, "failed", map[string]any{
 			"input": bridgeInputSummary(request.tool, input), "error": bridgeEventError(request.tool, err),
 			"duration_ms": durationMs,
 		})
-		return
+		return true
 	}
 	b.reportToolCall(request.tool, requestID, "completed", map[string]any{
 		"input": bridgeInputSummary(request.tool, input), "output": bridgeToolResultSummary(request.tool, input, data),
 		"duration_ms": durationMs,
 	})
+	return true
 }
 
 // bridgeInputSummary 生成工具请求的展示摘要。评论正文按字符裁剪，

@@ -3,17 +3,19 @@
   import { createMutation, createQuery } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
   import {
-    AlertTriangle, Files, FolderTree, GitCompareArrows, List, LoaderCircle,
+    AlertTriangle, ArrowLeft, ChevronsDownUp, ChevronsUpDown, Files, FolderTree, GitBranch, GitCompareArrows, List, LoaderCircle,
     RefreshCw, Search, SlidersHorizontal, Wifi, WifiOff
   } from "lucide-svelte";
   import RequireProject from "../components/RequireProject.svelte";
   import ErrorNotice from "../components/ErrorNotice.svelte";
+  import Link from "../components/Link.svelte";
   import GitChangesTree from "../components/GitChangesTree.svelte";
+  import GitBranchToolbar from "../components/GitBranchToolbar.svelte";
   import GitDiffViewer from "../components/GitDiffViewer.svelte";
   import { api } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
   import { queryClient } from "../lib/query";
-  import { navigate } from "../lib/router.svelte";
+  import { location, navigate } from "../lib/router.svelte";
   import { subscribeGitRepositoryEvents, type GitEventConnectionState } from "../lib/gitEvents";
   import {
     GIT_CHANGE_AREAS, allRepositoryChanges, buildGitTreeRows, createConcurrencyLimiter,
@@ -31,9 +33,12 @@
 
   const context = useConsole();
   const projectId = $derived(context.project?.id ?? "");
+  const issueId = $derived(new URLSearchParams(location.search).get("issue") || "");
+  const scopeKey = $derived(`${projectId}:${issueId}`);
   const loadLimited = createConcurrencyLimiter(2);
 
   let activeProjectId = $state("");
+  let activeScopeKey = $state("");
   let observedSnapshotId = $state("");
   let repositoryStates = $state<Record<string, GitRepositoryLoadState | undefined>>({});
   let expandedRepositories = $state<Record<string, boolean | undefined>>({});
@@ -41,15 +46,35 @@
   let repositoriesAwaitingRecovery = $state<Record<string, boolean | undefined>>({});
   let collapsedAreas = $state<Record<string, boolean | undefined>>({});
   let expandedDirectories = $state<Record<string, boolean | undefined>>({});
+  const TREE_WIDTH_STORAGE_KEY = "teamva.changes.treeWidth";
+  function readSavedTreeWidth(): number {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(TREE_WIDTH_STORAGE_KEY) : null;
+      const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+      if (Number.isFinite(parsed)) return Math.max(260, Math.min(480, parsed));
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+    return 320;
+  }
+
   let search = $state("");
   let view = $state<GitChangesView>("tree");
+  let areaFilter = $state<"all" | "staged" | "unstaged" | "untracked">("all");
   let onlyDirty = $state(false);
   let selectedKey = $state("");
   let selectedRepositoryId = $state("");
   let selectionIntent = $state<GitChangeSelectionIntent>();
   let diffMode = $state<"single" | "stacked">("single");
   let mobilePane = $state<"tree" | "diff">("tree");
-  let treeWidth = $state(320);
+  let treeWidth = $state(readSavedTreeWidth());
+  $effect(() => {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(Math.round(treeWidth)));
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+  });
   let streamState = $state<GitEventConnectionState | { kind: "paused" | "authorization" }>({ kind: "connecting" });
   const requestGates = new Map<string, GitRequestGate>();
   const recoveryRequests = new Map<string, Promise<void>>();
@@ -70,7 +95,8 @@
   async function loadRepositorySnapshotForPage(
     requestedProjectId: string,
     refresh: boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    requestedIssueId = issueId
   ): Promise<GitRepositoriesSnapshot> {
     const requestedAuthorizationRevision = authorizationRevision;
     const pending = (repositoryPendingRequests.get(requestedProjectId) ?? 0) + 1;
@@ -78,7 +104,11 @@
     if (projectId === requestedProjectId) repositoryReconcilePending = true;
     if (refresh) beginOwnRefresh();
     try {
-      const snapshot = await fetchGitRepositories(requestedProjectId, { refresh, signal });
+      const snapshot = await fetchGitRepositories(requestedProjectId, {
+        refresh,
+        signal,
+        issueId: requestedIssueId || undefined
+      });
       if (signal?.aborted || projectId !== requestedProjectId || requestedAuthorizationRevision !== authorizationRevision) {
         throw new DOMException("Repository snapshot superseded", "AbortError");
       }
@@ -102,9 +132,10 @@
 
   const repositories = createQuery<GitRepositoriesSnapshot>(() => {
     const requestedProjectId = projectId;
+    const requestedIssueId = issueId;
     return {
-      queryKey: gitRepositoriesQueryKey(requestedProjectId),
-      queryFn: ({ signal }) => loadRepositorySnapshotForPage(requestedProjectId, false, signal),
+      queryKey: gitRepositoriesQueryKey(requestedProjectId, requestedIssueId || undefined),
+      queryFn: ({ signal }) => loadRepositorySnapshotForPage(requestedProjectId, false, signal, requestedIssueId),
       enabled: Boolean(requestedProjectId),
       staleTime: 0,
       retry: (failureCount, error) => !resourceAuthorizationBlocked && !isAbortError(error) &&
@@ -114,9 +145,14 @@
     };
   });
 
+  const activeWorktreeItems = $derived(repositories.data?.active_worktrees ?? []);
+  const hasActiveWorktreeTab = $derived(
+    Boolean(issueId && activeWorktreeItems.some((wt) => wt.issue_id === issueId))
+  );
+
   const repositoryItems = $derived(repositories.data?.repositories ?? []);
   const repositorySubscriptionKey = $derived(repositoryItems.map((item) => `${item.id}:${item.resource_ids.join(",")}`).sort().join("|"));
-  const treeRows = $derived(buildGitTreeRows({
+  const rawTreeRows = $derived(buildGitTreeRows({
     repositories: repositoryItems,
     states: repositoryStates,
     expandedRepositories,
@@ -127,6 +163,35 @@
     onlyDirty,
     repositoryListTruncated: Boolean(repositories.data?.truncated)
   }));
+  const treeRows = $derived.by(() => {
+    if (areaFilter === "all") return rawTreeRows;
+    return rawTreeRows.filter((row) => !row.area || row.area === areaFilter);
+  });
+
+  function expandAllDirectories() {
+    const nextDirs: Record<string, boolean | undefined> = { ...expandedDirectories };
+    for (const repository of repositoryItems) {
+      const state = repositoryStates[repository.id];
+      if (!state) continue;
+      for (const change of allRepositoryChanges(state)) {
+        const display = change.path.display.replace(/^\/+|\/+$/g, "");
+        const segments = display.split("/").filter(Boolean);
+        const isDir = change.kind === "directory" || change.kind === "tree";
+        const dirSegments = isDir ? segments : segments.slice(0, -1);
+        for (let idx = 0; idx < dirSegments.length; idx++) {
+          const prefix = dirSegments.slice(0, idx + 1).join("/");
+          const token = isDir && idx === dirSegments.length - 1 ? change.path.token : undefined;
+          nextDirs[`directory:${repository.id}:${change.area}:${token || prefix}`] = true;
+        }
+      }
+    }
+    collapsedAreas = {};
+    expandedDirectories = nextDirs;
+  }
+
+  function collapseAllDirectories() {
+    expandedDirectories = {};
+  }
 
   function requestGate(repositoryId: string): GitRequestGate {
     let gate = requestGates.get(repositoryId);
@@ -204,7 +269,7 @@
     const requestedProjectId = projectId;
     const token = requestGate(repository.id).begin(`area:${area}`);
     try {
-      const request = { area, cursor: cursor ?? "", limit: 500, prefix: "", expandUntracked: false };
+      const request = { area, cursor: cursor ?? "", limit: 500, prefix: "", expandUntracked: false, issueId: issueId || undefined };
       const page = await loadLimited(() => fetchGitChanges(
         requestedProjectId,
         repository.id,
@@ -306,7 +371,8 @@
         cursor: cursor ?? "",
         limit: 500,
         prefix: prefixToken,
-        expandUntracked: true
+        expandUntracked: true,
+        issueId: issueId || undefined
       };
       const page = await loadLimited(() => fetchGitChanges(
         requestedProjectId,
@@ -436,7 +502,8 @@
   async function requestGitRefresh(project: string, signal?: AbortSignal): Promise<void> {
     beginOwnRefresh();
     try {
-      await api(`/projects/${encodeURIComponent(project)}/git/refresh`, {
+      const qs = issueId ? `?issue_id=${encodeURIComponent(issueId)}` : "";
+      await api(`/projects/${encodeURIComponent(project)}/git/refresh${qs}`, {
         method: "POST",
         signal
       });
@@ -494,7 +561,7 @@
   }
 
   $effect(() => {
-    if (activeProjectId === projectId) return;
+    if (activeScopeKey === scopeKey) return;
     repositoryReconcilePending = (repositoryPendingRequests.get(projectId) ?? 0) > 0;
     repositoryReconcileError = undefined;
     resourceAuthorizationError = undefined;
@@ -507,6 +574,7 @@
     recoveryControllers.clear();
     recoveryRequests.clear();
     activeProjectId = projectId;
+    activeScopeKey = scopeKey;
     observedSnapshotId = "";
     repositoryStates = {};
     expandedRepositories = {};
@@ -514,6 +582,10 @@
     repositoriesAwaitingRecovery = {};
     collapsedAreas = {};
     expandedDirectories = {};
+    search = "";
+    areaFilter = "all";
+    onlyDirty = false;
+    refreshRepositories.reset();
     selectedKey = "";
     selectedRepositoryId = "";
     selectionIntent = undefined;
@@ -683,6 +755,34 @@
     mobilePane = "diff";
   }
 
+  function selectPrevChange() {
+    if (selectedChangeIndex <= 0) return;
+    const prev = allStackTargets[selectedChangeIndex - 1];
+    if (prev) selectChange(prev.repository.id, prev.change);
+  }
+
+  function selectNextChange() {
+    if (selectedChangeIndex < 0 || selectedChangeIndex >= allStackTargets.length - 1) return;
+    const next = allStackTargets[selectedChangeIndex + 1];
+    if (next) selectChange(next.repository.id, next.change);
+  }
+
+  function handleWorktreeTabKeydown(event: KeyboardEvent) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const list = event.currentTarget as HTMLElement;
+    const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])'));
+    if (!tabs.length) return;
+    const currentIndex = tabs.findIndex((tab) => tab === document.activeElement);
+    let nextIndex = 0;
+    if (event.key === "ArrowRight") nextIndex = currentIndex >= 0 ? (currentIndex + 1) % tabs.length : 0;
+    else if (event.key === "ArrowLeft") nextIndex = currentIndex >= 0 ? (currentIndex - 1 + tabs.length) % tabs.length : tabs.length - 1;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    event.preventDefault();
+    tabs[nextIndex]?.focus();
+    tabs[nextIndex]?.click();
+  }
+
   function loadMore(row: GitTreeRow) {
     const repository = repositoryById(row.repositoryId);
     if (!repository) return;
@@ -747,6 +847,7 @@
 
   $effect(() => {
     const currentProjectId = projectId;
+    const currentIssueId = issueId;
     void repositorySubscriptionKey;
     if (!currentProjectId) return;
     if (resourceAuthorizationBlocked) {
@@ -760,11 +861,12 @@
       if (stopEvents) return;
       stopEvents = subscribeGitRepositoryEvents({
         projectId: currentProjectId,
+        issueId: currentIssueId || undefined,
         onEvent: (event) => {
-          if (projectId === currentProjectId) repositoryEventInvalidation(event);
+          if (projectId === currentProjectId && issueId === currentIssueId) repositoryEventInvalidation(event);
         },
         onState: (state) => {
-          if (projectId !== currentProjectId) return;
+          if (projectId !== currentProjectId || issueId !== currentIssueId) return;
           streamState = state;
           // Refresh on every successful (re)subscription to close the gap
           // between the repository snapshot and the first observed generation.
@@ -880,6 +982,74 @@
       </Button>
     </header>
 
+    {#if !resourceAuthorizationBlocked && (activeWorktreeItems.length > 0 || Boolean(issueId))}
+      <!-- svelte-ignore a11y_interactive_supports_focus -->
+      <div
+        class="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-surface-subtle/50 px-4 py-1.5 text-2xs max-md:px-3"
+        role="tablist"
+        aria-label={t("gitOps.workspaceSwitcherLabel")}
+        onkeydown={handleWorktreeTabKeydown}
+      >
+        <span class="font-medium text-text-muted">{t("gitOps.workspaceSwitcherLabel")}</span>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!issueId}
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium transition {!issueId ? 'border-accent/45 bg-accent-subtle text-accent' : 'border-border bg-surface text-text-secondary hover:border-accent/40 hover:text-text'}"
+          onclick={() => navigate("/changes")}
+        >
+          <GitBranch size={11} />
+          <span>{t("gitOps.mainWorkspaceBadge")}</span>
+        </button>
+        {#each activeWorktreeItems as wt (wt.issue_id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={issueId === wt.issue_id}
+            title={`${wt.issue_title} (${wt.branch})`}
+            class="inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium transition {issueId === wt.issue_id ? 'border-accent/45 bg-accent-subtle text-accent' : 'border-border bg-surface text-text-secondary hover:border-accent/40 hover:text-text'}"
+            onclick={() => navigate(`/changes?issue=${encodeURIComponent(wt.issue_id)}`)}
+          >
+            <GitBranch size={11} class="shrink-0" />
+            <span class="truncate">{wt.issue_title || wt.branch}</span>
+            <code class="shrink-0 font-mono text-[10px] opacity-80">{wt.branch}</code>
+            {#if wt.dirty_count > 0}
+              <span class="shrink-0 rounded-full bg-warning/15 px-1.5 text-[10px] font-semibold text-warning">{wt.dirty_count}</span>
+            {/if}
+          </button>
+        {/each}
+        {#if issueId && !hasActiveWorktreeTab}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={true}
+            class="inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-full border border-accent/45 bg-accent-subtle px-2.5 py-0.5 font-medium text-accent transition"
+          >
+            <GitBranch size={11} class="shrink-0" />
+            <span class="truncate">{t("gitOps.worktreePendingBadge")}</span>
+          </button>
+        {/if}
+        {#if issueId}
+          <Link
+            to={`/issues?issue=${encodeURIComponent(issueId)}`}
+            class="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-0.5 font-medium text-text-secondary transition hover:border-accent/40 hover:text-text"
+          >
+            <ArrowLeft size={11} />
+            <span>{t("shell.issues")}</span>
+          </Link>
+        {/if}
+      </div>
+    {/if}
+
+    {#if !resourceAuthorizationBlocked && repositoryItems.length > 0}
+      <GitBranchToolbar
+        {projectId}
+        issueIdProp={issueId}
+        {selectedRepositoryId}
+        onMutated={() => refreshRepositories.mutate()}
+      />
+    {/if}
+
     {#if repositories.data?.truncated || repositories.data?.warnings.some((warning) => !isWatchFallbackWarning(warning))}
       <div class="flex min-h-8 shrink-0 items-center gap-2 overflow-x-auto border-b border-warning/25 bg-warning-subtle px-3 text-[10px] text-warning">
         <AlertTriangle size={12} class="shrink-0" />
@@ -917,7 +1087,38 @@
               <button type="button" class="inline-flex min-h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-[6px] border-0 px-1 text-[10px] font-semibold {view === 'tree' ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted'}" aria-pressed={view === "tree"} onclick={() => (view = "tree")}><FolderTree size={12} />{t("changes.tree")}</button>
               <button type="button" class="inline-flex min-h-7 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-[6px] border-0 px-1 text-[10px] font-semibold {view === 'flat' ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-muted'}" aria-pressed={view === "flat"} onclick={() => (view = "flat")}><List size={12} />{t("changes.flat")}</button>
             </div>
+            {#if view === "tree"}
+              <button
+                type="button"
+                class="inline-grid size-8 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface text-muted hover:text-text"
+                title={t("changes.tree")}
+                aria-label={`${t("changes.tree")} +`}
+                onclick={expandAllDirectories}
+              ><ChevronsUpDown size={13} /></button>
+              <button
+                type="button"
+                class="inline-grid size-8 shrink-0 cursor-pointer place-items-center rounded-sm border border-border bg-surface text-muted hover:text-text"
+                title={t("changes.tree")}
+                aria-label={`${t("changes.tree")} -`}
+                onclick={collapseAllDirectories}
+              ><ChevronsDownUp size={13} /></button>
+            {/if}
             <button type="button" class="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border px-2 text-[10px] font-semibold {onlyDirty ? 'bg-accent-subtle text-accent' : 'bg-surface text-muted hover:text-text'}" aria-pressed={onlyDirty} onclick={() => (onlyDirty = !onlyDirty)}><SlidersHorizontal size={12} />{t("changes.onlyDirty")}</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1" role="group" aria-label={t("changes.treeLabel")}>
+            {#each [
+              ["all", t("runChanges.sourceAll")],
+              ["staged", t("changes.areaStaged")],
+              ["unstaged", t("changes.areaUnstaged")],
+              ["untracked", t("changes.areaUntracked")]
+            ] as const as [filterKey, filterLabel]}
+              <button
+                type="button"
+                class="cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-medium transition {areaFilter === filterKey ? 'border-accent/45 bg-accent-subtle text-accent' : 'border-border bg-surface-subtle text-muted hover:text-text'}"
+                aria-pressed={areaFilter === filterKey}
+                onclick={() => (areaFilter = filterKey)}
+              >{filterLabel}</button>
+            {/each}
           </div>
         </div>
 
@@ -965,12 +1166,17 @@
         {#if !resourceAuthorizationBlocked}
         <GitDiffViewer
           {projectId}
+          {issueId}
           snapshotId={repositories.data?.snapshot_id ?? ""}
           target={selectedTarget}
           {stackTargets}
           stackTotal={allStackTargets.length}
           {prefetchTargets}
           bind:mode={diffMode}
+          currentIndex={selectedChangeIndex}
+          totalFiles={allStackTargets.length}
+          onPrev={selectPrevChange}
+          onNext={selectNextChange}
           onSnapshotError={(repositoryId) => void recoverRepositorySnapshot(repositoryId)}
         />
         {/if}

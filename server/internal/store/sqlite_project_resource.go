@@ -119,8 +119,13 @@ func (s *SQLite) DeleteProject(ctx context.Context, userID, id string, expectedV
 	if project.IsDefault {
 		return domain.Forbidden("protected_project", "默认项目不能删除")
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	now := sqliteTimeValue(time.Now())
-	result, err := s.db.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		UPDATE projects SET deleted_at = ?, version = version + 1, updated_at = ?
 		WHERE id = ? AND version = ? AND deleted_at IS NULL
 		  AND id IN (
@@ -137,12 +142,75 @@ func (s *SQLite) DeleteProject(ctx context.Context, userID, id string, expectedV
 		        AND runs.status IN ('queued','starting','running','waiting_approval','cancelling')
 		        AND runs.deleted_at IS NULL
 		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM issue_agent_goals goal
+		      JOIN issues goal_issue ON goal_issue.id = goal.issue_id
+		      WHERE goal_issue.project_id = projects.id
+		        AND goal_issue.deleted_at IS NULL
+		        AND goal.status IN ('active','paused')
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM conversation_goals goal
+		      JOIN conversation_nodes goal_node ON goal_node.id = goal.node_id
+		      JOIN conversation_graphs goal_graph ON goal_graph.id = goal_node.graph_id
+		      WHERE goal_graph.project_id = projects.id
+		        AND goal_node.deleted_at IS NULL
+		        AND goal_graph.deleted_at IS NULL
+		        AND goal.status IN ('active','paused')
+		  )
 	`, now, now, id, expectedVersion, userID)
 	if err != nil {
 		return err
 	}
 	if rows, _ := result.RowsAffected(); rows == 1 {
-		return nil
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE scheduled_tasks
+			SET enabled = 0, deleted_at = ?, version = version + 1, updated_at = ?
+			WHERE project_id = ? AND deleted_at IS NULL
+		`, now, now, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE app_metadata
+			SET value = json_set(value, '$.cancelled', json('true'))
+			WHERE key GLOB 'issue_work:v1:*'
+			  AND EXISTS (
+			      SELECT 1 FROM issues issue
+			      WHERE issue.project_id = ?
+			        AND substr(app_metadata.key, 1, length('issue_work:v1:' || issue.id || ':')) = 'issue_work:v1:' || issue.id || ':'
+			  )
+		`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM app_metadata
+			WHERE key GLOB 'issue_work_pending:v1:*'
+			  AND EXISTS (
+			      SELECT 1 FROM issues issue
+			      WHERE issue.project_id = ?
+			        AND substr(app_metadata.key, 1, length('issue_work_pending:v1:' || issue.id || ':')) = 'issue_work_pending:v1:' || issue.id || ':'
+			  )
+		`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE issue_comment_mentions
+			SET status = 'dead_letter', last_error = 'project_deleted',
+			    claimed_at = NULL, lease_until = NULL, claim_token = NULL
+			WHERE target_kind = 'agent' AND status IN ('pending','processing')
+			  AND comment_id IN (
+			      SELECT comment.id
+			      FROM issue_comments comment
+			      JOIN issues issue ON issue.id = comment.issue_id
+			      WHERE issue.project_id = ?
+			  )
+		`, id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err := tx.Rollback(); err != nil {
+		return err
 	}
 	item, getErr := s.GetProject(ctx, userID, id)
 	if getErr != nil {
@@ -307,6 +375,21 @@ func (s *SQLite) RequestResourceValidation(ctx context.Context, userID, id strin
 		return domain.ProjectResource{}, err
 	}
 	if rows, _ := result.RowsAffected(); rows == 0 {
+		var current domain.ProjectResource
+		lookupErr := scanSQLiteResource(tx.QueryRowContext(ctx, sqliteResourceSelect+sqliteResourceOwnership+`
+			WHERE resources.id = ? AND owning_computer.user_id = ?
+			  AND resources.deleted_at IS NULL AND owning_project.deleted_at IS NULL
+			  AND owning_computer.deleted_at IS NULL AND owning_user.deleted_at IS NULL
+		`, id, userID), &current)
+		if errors.Is(lookupErr, sql.ErrNoRows) {
+			return domain.ProjectResource{}, domain.NotFound("项目资源", id)
+		}
+		if lookupErr != nil {
+			return domain.ProjectResource{}, lookupErr
+		}
+		if current.Version != expectedVersion {
+			return domain.ProjectResource{}, versionConflict(current.Version)
+		}
 		return domain.ProjectResource{}, &domain.Error{Code: "node_offline", Message: "项目当前没有可用的设备", HTTPStatus: 503, Retryable: true}
 	}
 	item.Status, item.GitDetected, item.UpdatedAt = "validation_pending", false, now

@@ -273,14 +273,18 @@ func TestSessionCreateFailureDoesNotChangeSelectedProvider(t *testing.T) {
 
 func TestResumePreservesExplicitModelAndRepairsOnlyUnselectedModel(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		model    any
-		explicit string
-		want     modelReference
+		name         string
+		model        any
+		explicit     string
+		want         modelReference
+		wantSwitches int32
+		wantDefaults int32
 	}{
-		{name: "preserve durable selection", model: modelReference{ProviderID: "old", ID: "still-selected", Variant: "high"}, explicit: "new/ignored"},
-		{name: "null model receives explicit request", explicit: "selected/model", want: modelReference{ProviderID: "selected", ID: "model"}},
-		{name: "null model receives current default", want: modelReference{ProviderID: "current", ID: "dynamic"}},
+		{name: "preserve durable selection when request model empty", model: modelReference{ProviderID: "old", ID: "still-selected", Variant: "high"}, wantSwitches: 0},
+		{name: "skip switch when explicit matches durable selection", model: modelReference{ProviderID: "old", ID: "still-selected", Variant: "high"}, explicit: "old/still-selected#high", wantSwitches: 0},
+		{name: "apply explicit request model when differing from durable selection", model: modelReference{ProviderID: "old", ID: "still-selected", Variant: "high"}, explicit: "new/selected", want: modelReference{ProviderID: "new", ID: "selected"}, wantSwitches: 1},
+		{name: "null model receives explicit request", explicit: "selected/model", want: modelReference{ProviderID: "selected", ID: "model"}, wantSwitches: 1},
+		{name: "null model receives current default", want: modelReference{ProviderID: "current", ID: "dynamic"}, wantSwitches: 1, wantDefaults: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var switches, patches, defaults atomic.Int32
@@ -328,14 +332,8 @@ func TestResumePreservesExplicitModelAndRepairsOnlyUnselectedModel(t *testing.T)
 			if err != nil || id != "existing" || baseline != (usageTotals{input: 100, output: 10, reasoning: 2, cacheRead: 30, cacheWrite: 4}) || patches.Load() != 1 {
 				t.Fatalf("Resume changed session/usage: id=%q baseline=%+v patches=%d err=%v", id, baseline, patches.Load(), err)
 			}
-			wantSwitches, wantDefaults := int32(1), int32(0)
-			if test.model != nil {
-				wantSwitches = 0
-			} else if test.explicit == "" {
-				wantDefaults = 1
-			}
-			if switches.Load() != wantSwitches || defaults.Load() != wantDefaults {
-				t.Fatalf("Resume changed an existing selection: switches=%d defaults=%d", switches.Load(), defaults.Load())
+			if switches.Load() != test.wantSwitches || defaults.Load() != test.wantDefaults {
+				t.Fatalf("unexpected model switches=%d (want %d) defaults=%d (want %d)", switches.Load(), test.wantSwitches, defaults.Load(), test.wantDefaults)
 			}
 		})
 	}

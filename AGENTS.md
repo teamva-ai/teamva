@@ -98,13 +98,13 @@ export TEAMVA_LOCAL_WEB_DIR="$PWD/web/dist"
 
 灵感位于全局 `/inspirations`，按项目/未分组展示便利贴；项目是分组而非所有权边界。正文只存 Markdown TEXT，不存编辑器 JSON/HTML 双份文档；变更记录不复制正文。灵感助手复用 Lumi，但使用独立 inspirations 会话范围，仅可检索列表和已保存内容，不授予编辑/完成/删除权限。详见 `docs/INSPIRATIONS.md`。
 
-首次配置引导：空状态（无用户 Agent 且 Lumi 未配置）时默认入口自动打开遮罩弹窗，子页显示提示条。严格只有「编程 CLI 检测 → 认识 Lumi」两步，完成后进入任务 `/issues`，不自动打开 Lumi 配置；引导不编辑、不自动保存配置、不提供 API 第三步。未配置 Lumi 的 Agent 草稿优先内置 OpenCode 与其默认模型，不伪造可用性或免费承诺。模型供应商弹窗在 Agent 页对所有 Agent 可用，测试仅显式发送一次 Hello；保存供应商只选入当前 Agent 草稿，需公共保存才生效。API Key 留在 Provider 本机私有 0600 文件，禁止进入数据库、Runtime 命令、日志、响应或诊断；配置/测试仅本机已认证同源 CSRF 入口。跳过/完成持久化在 `app_metadata`，设置可重开；provider.json 提示由生成器校验。详见 `docs/ONBOARDING.md`。
+首次配置引导：空状态（无用户 Agent 且 Lumi 未配置）时默认入口自动打开遮罩弹窗，子页显示提示条。采用三步流程「欢迎了解工作方式 → 为 Lumi 配置模型（含内置 CLI 检测/API Key 弹窗与显式二次确认跳过）→ 可选连接首个本地目录」，完成后直接进入首页 `/workbench` 且不连续弹出次级功能导览弹窗。步骤二「保存并继续」通过公共 `PATCH /v1/agents/{id}` 显式保存 Lumi 的服务与模型；跳过模型配置必须经过二次明确确认。模型供应商弹窗在引导第二步及 Agent 页均可用，测试仅显式发送一次 Hello；API Key 留在 Provider 本机私有 0600 文件，禁止进入数据库、Runtime 命令、日志、响应或诊断；配置/测试仅本机已认证同源 CSRF 入口。跳过/完成持久化在 `app_metadata`，设置可重开；provider.json 提示由生成器校验。详见 `docs/ONBOARDING.md`。
 
 业务 `input/select/textarea` 必须复用 `web/src/ui`，不要重建页面私有控件样式。横排普通 Field 使用 FieldGroup，共享 label/control/hint 轨道，不能靠父 Grid stretch、固定 label 高度或局部偏移对齐；无标签工具栏保留专用可换行布局并使用统一控件尺寸。几何回归应断言真实 border box，覆盖非对称 hint、多行标签与触摸设备，不以无溢出或 CSS 类检查替代。尺寸、Select 箭头间距、Modal 焦点/inert/嵌套栈、Field 自动关联及 DatePicker ISO 时区和秒/毫秒规则见 `web/src/ui/README.md`；辅助控件使用 `inheritField={false}` 并提供独立可访问名称。
 
 输入类组件在所有状态下禁止 Outline，包含键盘 focus-visible、focus-within、校验、只读、禁用、复合选择器及富文本/代码编辑区域，也不能用 box-shadow/ring 外圈替代。统一由首层 input-policy important 重置，焦点使用边框/颜色并保留键盘操作；普通非输入按钮、导航和链接的键盘焦点提示不受此约束。
 
-项目导航顺序为概览、任务、分支对话、资源、项目记忆、定时任务、变更。本机导航仅列 Agents、技能 & MCP；编程 CLI 配置保留设置中，旧编程工具深链仍可访问。Agent 列表名字右侧显示真实 CLI，下面显示备注，不显示模型，未配置不能伪造连接。Lumi 空白或旧版生成的只读备注可更新为默认说明，保留自定义备注；Lumi 配置后与普通 Agent 一样可参与定时 Issue。
+侧栏采用三层导航：核心工作区常驻展示首页 `/workbench`、任务 `/issues`、分支对话 `/conversations`、变更 `/changes`；次级「项目配置」默认折叠（路由在内部时自动展开），收纳资源 `/resources`、项目记忆 `/memories`、定时任务 `/schedules`；「AI 团队」展示 Agents（无已配置 Agent 时带状态提示点）与技能 & MCP；底栏紧凑三列收纳灵感、工作记录、设置；所有原有深链保持不变。首页 `/workbench` 为行动优先启动台，居中提供发任务/发对话输入框与快捷模板，空项目不展示零值统计墙，仅在存在真实项目活动时渐进展示活跃摘要与列表。编程 CLI 配置保留设置中，旧编程工具深链仍可访问。Agent 列表名字右侧显示真实 CLI，下面显示备注，不显示模型，未配置不能伪造连接。Lumi 空白或旧版生成的只读备注可更新为默认说明，保留自定义备注；Lumi 配置后与普通 Agent 一样可参与定时 Issue。
 
 顶栏中部保留全局搜索，右侧留空，不显示 Coding CLI 名称、版本、就绪指示或无可用工具占位。审批提醒与功能帮助放在左侧品牌旁，保留安全确认和首次演示行为；工具详情仍在设置和 Agent 配置中提供。
 

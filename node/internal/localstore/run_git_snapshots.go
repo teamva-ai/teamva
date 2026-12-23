@@ -647,6 +647,10 @@ func (s *Store) completeInterruptedRunGitSnapshots(ctx context.Context, captured
 		}
 		keys = append(keys, key)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
@@ -768,6 +772,10 @@ func pruneRunGitSnapshots(ctx context.Context, tx *sql.Tx, now time.Time) error 
 			activeDecoded += item.decoded
 		}
 		retentionRows = append(retentionRows, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	if err := rows.Close(); err != nil {
 		return err

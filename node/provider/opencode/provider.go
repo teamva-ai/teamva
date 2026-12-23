@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/teamva-ai/teamva/node/provider"
 )
@@ -44,7 +45,56 @@ func newModelAwareProbe(executable string) (provider.Adapter, error) {
 	}
 	client.WithDataDir(dataDir)
 	client.ownedConfigDir = dir
+	client.probeConfigStamp = probeConfigFingerprint()
 	return client, nil
+}
+
+// probeConfigFingerprint captures mtime/size metadata for user OpenCode config
+// and auth files so long-lived probe clients pick up external CLI logins
+// without requiring a restart.
+func probeConfigFingerprint() string {
+	var paths []string
+	if cfgHome, err := configHome(); err == nil {
+		paths = append(paths,
+			filepath.Join(cfgHome, "opencode", "opencode.json"),
+			filepath.Join(cfgHome, "opencode", "opencode.jsonc"),
+			filepath.Join(cfgHome, "opencode", "auth.json"),
+		)
+	}
+	if dHome, err := dataHome(); err == nil {
+		paths = append(paths, filepath.Join(dHome, "opencode", "auth.json"))
+	}
+	if sources, err := accountAuthSourcePaths(); err == nil {
+		paths = append(paths, sources...)
+	}
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(p)
+		b.WriteByte('=')
+		if info, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, "%d:%d;", info.ModTime().UnixNano(), info.Size())
+		} else {
+			b.WriteString("missing;")
+		}
+	}
+	return b.String()
+}
+
+func (c *Client) refreshProbeConfigIfChanged() {
+	current := probeConfigFingerprint()
+	c.mu.Lock()
+	changed := current != c.probeConfigStamp
+	c.mu.Unlock()
+	if !changed {
+		return
+	}
+	if err := WriteConfig(c.ownedConfigDir, provider.InstanceConfig{}); err != nil {
+		return
+	}
+	c.mu.Lock()
+	c.probeConfigStamp = current
+	c.mu.Unlock()
+	_ = c.stopProcess()
 }
 
 func newInstance(options provider.InstanceOptions) (provider.Adapter, error) {
@@ -385,8 +435,9 @@ func WriteConfig(configDir string, config provider.InstanceConfig) error {
 	servers := map[string]any{}
 	if !config.ReadOnly && !config.DisableTools {
 		for name, entry := range config.MCPServers {
-			if name == "open-computer-use" {
-				continue // Reserved even when Computer Use is disabled.
+			lowerName := strings.ToLower(strings.TrimSpace(name))
+			if name == "open-computer-use" || lowerName == "teamva-issue" || strings.HasPrefix(lowerName, "teamva-issue_") {
+				continue // Reserved host namespaces may never be shadowed by user MCP servers.
 			}
 			if !json.Valid(entry) {
 				return errors.New("invalid managed MCP server configuration")

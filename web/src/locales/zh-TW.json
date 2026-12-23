@@ -17,7 +17,9 @@
     "darkMode": "深色模式",
     "lightMode": "淺色模式",
     "confirmDelete": "確定要刪除嗎？此操作無法復原。",
-    "unsavedChanges": "你有尚未儲存的變更，仍要離開嗎？"
+    "unsavedChanges": "你有尚未儲存的變更，仍要離開嗎？",
+    "error": "操作失敗",
+    "empty": "暫無內容"
   },
   "status": {
     "idle": "空閒",
@@ -151,7 +153,8 @@
     "recentActivity": "最近更新",
     "title": "概覽",
     "noProjectNote": "暫無專案備註",
-    "newIssue": "新增任務"
+    "newIssue": "新增任務",
+    "openTasks": "待處理任務"
   },
   "resources": {
     "notFound": "此專案中找不到該資源",
@@ -167,6 +170,8 @@
     "path": "路徑",
     "status": "狀態",
     "updatedAt": "更新時間",
+    "browse": "瀏覽",
+    "operations": "操作",
     "open": "開啟",
     "openWith": "開啟程式碼目錄",
     "openCodeDirectory": "用本機應用開啟程式碼目錄",
@@ -558,7 +563,41 @@
     "computerUseInstalled": "已安裝 open-computer-use {{version}}",
     "computerUseInstallHint": "未安裝時可從上方點擊安裝；安裝後由 open-computer-use 自行請求輔助功能與螢幕錄製授權。",
     "computerUseInstalling": "安裝中…",
-    "computerUseNotInstalled": "尚未安裝 open-computer-use"
+    "computerUseNotInstalled": "尚未安裝 open-computer-use",
+    "approvalMode": "命令與工具審批",
+    "approvalModeHint": "控制 Agent 執行命令、編輯檔案或呼叫外部工具時是否需要確認",
+    "approvalFullAccess": "全自動放行（預設）",
+    "approvalAutoEdits": "自動允許編輯，命令需審批",
+    "approvalSupervised": "人工審批（編輯與命令均需確認）",
+    "relayTab": "E2E 中繼",
+    "relayTitle": "端對端加密中繼（公網存取）",
+    "relayDesc": "透過自託管的 Rust 盲中繼（relay/）連線本機 Teamva。端對端加密（X25519 + PSK + AES-256-GCM）僅在用戶端與本機之間解密。",
+    "relayStatusLabel": "狀態：",
+    "relayStatusConnected": "已連線",
+    "relayStatusReconnecting": "重新連線中…",
+    "relayStatusDisabled": "已停用",
+    "relayEnableToggle": "啟用端對端加密中繼",
+    "relayUrl": "公網中繼網址",
+    "relayUrlHint": "支援 wss://、ws://、https:// 或 http://",
+    "relayTunnelId": "隧道 ID",
+    "relayTunnelIdHint": "4–64 個字元：字母、數字、- 或 _",
+    "relayHostToken": "主機註冊權杖（選填）",
+    "relayHostTokenHint": "僅在中繼以 --token 啟動時需要；留空保留原值",
+    "relayPassphrase": "端對端配對密碼",
+    "relayPassphraseHint": "至少 8 個字元；僅以 0600 權限存於本機，絕不傳送至中繼",
+    "relayKeepSecret": "已設定；留空以保留",
+    "relaySave": "儲存中繼設定",
+    "relaySavedEnabled": "已儲存並啟動端對端加密中繼隧道",
+    "relaySavedDisabled": "已停用端對端加密中繼",
+    "relayClientCmdTitle": "原生本機代理指令（防禦惡意 CA 中間人攻擊）",
+    "relayBrowserUrlTitle": "瀏覽器直連網址（需中繼啟用 --web-dir）",
+    "relayCopy": "複製",
+    "relayCopied": "已複製",
+    "relayConnectTitle": "透過端對端加密中繼連線",
+    "relayConnectDesc": "與本機 Teamva 建立 WebCrypto（X25519 + PSK + AES-256-GCM）端對端加密隧道。",
+    "relayConnectAction": "連線並開啟工作台",
+    "relayConnecting": "驗證中…",
+    "relayMissingFields": "請填寫中繼網址、隧道 ID 與配對密碼"
   },
   "logs": {
     "title": "日誌",
@@ -582,6 +621,20 @@
   "audit": {
     "user": {
       "preferences_updated": "更新使用者偏好"
+    },
+    "programming_tool": {
+      "executable_updated": "更新程式設計工具執行檔路徑"
+    },
+    "relay": {
+      "updated": "更新端對端加密中繼設定"
+    },
+    "git": {
+      "committed": "提交 Git 變更",
+      "worktree_merged": "合併任務隔離分支",
+      "pr_created": "建立 Pull Request"
+    },
+    "checkpoint": {
+      "rolled_back": "回滾執行檢查點"
     }
   },
   "errors": {
@@ -670,10 +723,10 @@
     "disabled": "停用",
     "edit": "編輯",
     "deleteAgent": "刪除 Agent",
-    "deleteConfirm": "確定刪除 Agent「{name}」？",
+    "deleteConfirm": "確定刪除 Agent「{{name}}」？",
     "needComputerTitle": "選擇電腦",
-    "permissionProvider": "遵循 Provider",
-    "permissionModeHint": "工具審批遵循 Codex / OpenCode 原生策略：Provider 允許的命令直接執行，只有它真正請求時才在任務中確認。",
+    "permissionProvider": "遵循全域審批策略",
+    "permissionModeHint": "Codex、OpenCode 與 Antigravity 皆遵循頂欄及設定中的審批檔位（全自動 / 自動編輯 / 人工審批）；需要確認的操作會在任務工作階段中彈出審批卡片。",
     "softwareLockedHint": "建立後不可更改；如需更換軟體請新建 Agent。",
     "unsaved": "有未儲存變更"
   },
@@ -709,6 +762,8 @@
     "supportedList": "支援的程式設計工具",
     "codexDesc": "OpenAI 的本機程式設計 Agent",
     "openCodeDesc": "內建執行環境的開源本機程式設計 Agent",
+    "antigravityDesc": "Google DeepMind 的本機程式設計 Agent（Antigravity CLI）",
+    "piDesc": "輕量開源終端程式設計 Agent（Pi CLI）",
     "columns": {
       "tool": "程式設計工具",
       "status": "狀態 / 連線",
@@ -756,6 +811,20 @@
         "health": "檢查 OpenCode 服務健康狀態",
         "authentication": "檢查 Provider 連線",
         "models": "讀取可用模型"
+      },
+      "antigravity": {
+        "executable": "尋找 Antigravity CLI 執行檔",
+        "version": "讀取 Antigravity 版本",
+        "server": "檢查 Antigravity ACP 服務",
+        "authentication": "檢查 Antigravity 登入狀態",
+        "models": "讀取可用模型"
+      },
+      "pi": {
+        "executable": "尋找 Pi 執行檔",
+        "version": "讀取 Pi 版本",
+        "server": "檢查 Pi RPC 執行環境",
+        "authentication": "檢查模型供應商憑證",
+        "models": "讀取可用模型"
       }
     },
     "runtimeTitle": "程式設計工具執行環境",
@@ -775,6 +844,9 @@
     "executableUnavailable": "目前執行環境不支援自訂執行檔路徑。"
   },
   "issues": {
+    "waitingApproval": "等待審批",
+    "toolArgs": "參數",
+    "toolOutput": "回傳",
     "draftAttachmentsLimit": "對話草稿圖片的記憶體預算已用盡，請先移除其他對話尚未傳送的圖片再重試。",
     "noPendingApprovals": "目前沒有待審核操作",
     "summaryMissing": "Agent 尚未發布公開總結，請開啟會話查看執行結果。",
@@ -787,11 +859,11 @@
     "titleField": "標題",
     "editTitle": "編輯任務標題",
     "descriptionField": "描述",
-    "createWorktree": "建立 Git Worktree 提示",
-    "worktreeDesc": "勾選後 Agent 被提示：必要時先建立獨立 Git Worktree 幹活，並把路徑寫進評論。",
-    "worktreeHint": "專案已繫結 Git 倉庫，可開啟 Worktree 提示",
+    "createWorktree": "使用獨立 Git 隔離分支（Worktree）",
+    "worktreeDesc": "系統自動為本任務切出獨立的 Git Worktree 分支目錄，多任務並行修改程式碼互不干擾，完成後可在變更面板一鍵合併或建立 PR。",
+    "worktreeHint": "專案已繫結 Git 儲存庫，可為本任務啟用獨立隔離分支",
     "worktreeDisabledHint": "需要專案繫結至少一個 Git 程式碼目錄才能開啟",
-    "worktreeEnabled": "已開啟 Git Worktree 提示",
+    "worktreeEnabled": "已啟用 Git 隔離分支",
     "count": "{{count}} 個任務",
     "listLabel": "任務列表",
     "noIssues": "還沒有任務",

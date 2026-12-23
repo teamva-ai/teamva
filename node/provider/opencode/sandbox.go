@@ -24,6 +24,7 @@ type writeSandbox struct {
 	mcpURL      string
 	env         map[string]string
 	runTemp     *runTempDirectory
+	enforced    bool
 }
 
 func (s *writeSandbox) command(executable string, args ...string) (*exec.Cmd, error) {
@@ -84,9 +85,9 @@ func (c *Client) prepareSandboxLocked(ctx context.Context, request provider.RunR
 		return err
 	}
 	c.mu.Lock()
-	ready := c.sandboxReady
+	applied := c.sandboxApplied && (!sandbox.enforced || c.sandboxReady)
 	c.mu.Unlock()
-	if previous == nil || previous.fingerprint != sandbox.fingerprint || previous.mcpURL != sandbox.mcpURL || !ready {
+	if previous == nil || previous.fingerprint != sandbox.fingerprint || previous.mcpURL != sandbox.mcpURL || !applied {
 		if err := c.stopProcess(); err != nil {
 			return errors.New("stop previous opencode sandbox failed")
 		}
@@ -238,7 +239,7 @@ func buildWriteSandbox(ctx context.Context, c *Client, request provider.RunReque
 	// A warm Resume must never keep the previous Run's temp/IPC environment.
 	encodedEnv, _ := json.Marshal(env)
 	sandbox := &writeSandbox{cwd: cwd, profilePath: profilePath, mcpURL: request.MCPURL,
-		fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(cwd+"\x00"+profile+"\x00"+string(encodedEnv)+"\x00"+request.MCPURL))), env: env, runTemp: runTemp}
+		fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(cwd+"\x00"+profile+"\x00"+string(encodedEnv)+"\x00"+request.MCPURL+"\x00"+request.MCPToken))), env: env, runTemp: runTemp, enforced: platformSandboxEnforced()}
 	if runTemp != nil {
 		if err := runTemp.validate(); err != nil {
 			return nil, err

@@ -63,6 +63,12 @@ func (s *SQLite) SendAssistantMessage(ctx context.Context, userID, sessionID, ke
 	}
 	run, err := queueAssistantTurn(ctx, tx, session, provider, key, request.Body, prompt, selectionJSON)
 	if err != nil {
+		if isSQLiteUnique(err) {
+			_ = tx.Rollback()
+			if replayed, found, replayErr := replayAssistantTurn(ctx, s.db, sessionID, key, request.Body, string(selectionJSON)); replayErr != nil || found {
+				return replayed, replayErr
+			}
+		}
 		return domain.Run{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -114,9 +120,9 @@ func normalizeAssistantSelection(userID string, scope domain.AssistantScope, sel
 	return selection, err
 }
 
-func replayAssistantTurn(ctx context.Context, tx *sql.Tx, sessionID, key, body, selection string) (domain.Run, bool, error) {
+func replayAssistantTurn(ctx context.Context, q sqliteQueryer, sessionID, key, body, selection string) (domain.Run, bool, error) {
 	var runID, originalBody, originalSelection string
-	err := tx.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT r.id, m.body, m.query FROM runs r
 		JOIN assistant_messages m ON m.run_id = r.id AND m.author_kind = 'user'
 		WHERE r.assistant_session_id = ? AND r.idempotency_key = ?`, sessionID, key).Scan(&runID, &originalBody, &originalSelection)
@@ -130,7 +136,7 @@ func replayAssistantTurn(ctx context.Context, tx *sql.Tx, sessionID, key, body, 
 		return domain.Run{}, false, domain.Conflict("idempotency_conflict", "幂等键已用于不同的问题或查询范围", nil)
 	}
 	var run domain.Run
-	err = scanSQLiteRun(tx.QueryRowContext(ctx, sqliteRunSelect+` WHERE runs.id = ?`, runID), &run)
+	err = scanSQLiteRun(q.QueryRowContext(ctx, sqliteRunSelect+` WHERE runs.id = ?`, runID), &run)
 	return run, true, err
 }
 

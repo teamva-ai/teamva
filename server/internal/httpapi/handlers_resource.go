@@ -216,6 +216,10 @@ func (a *API) listResourceOpeners(c *gin.Context) {
 }
 
 func (a *API) openResource(c *gin.Context) {
+	if isMarkedRemoteAccess(c.Request) || (a.externalAccess && IsRemoteAccess(c.Request)) {
+		respondError(c, domain.Forbidden("local_access_required", "只能在本机打开本地目录"))
+		return
+	}
 	var request struct {
 		OpenerID string `json:"opener_id" binding:"required"`
 	}

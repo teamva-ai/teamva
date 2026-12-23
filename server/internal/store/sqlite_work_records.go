@@ -338,10 +338,18 @@ func (s *SQLite) ResolveWorkLink(ctx context.Context, userID, kind, id string) W
 			l.URL = routes[kind] + id
 		}
 	case "assistant_message":
-		var session string
-		if err := s.db.QueryRowContext(ctx, `SELECT m.session_id FROM assistant_messages m JOIN assistant_sessions s ON s.id=m.session_id WHERE m.id=? AND s.user_id=?`, id, userID).Scan(&session); err == nil {
+		var session, scope string
+		if err := s.db.QueryRowContext(ctx, `SELECT m.session_id,s.scope FROM assistant_messages m JOIN assistant_sessions s ON s.id=m.session_id WHERE m.id=? AND s.user_id=?`, id, userID).Scan(&session, &scope); err == nil {
 			l.Title = id
 			l.URL = "/work-records?session=" + session
+			if scope == "inspirations" {
+				l.URL = "/inspirations?session=" + session
+			}
+		} else if err := s.db.QueryRowContext(ctx, `SELECT title,scope FROM assistant_sessions WHERE id=? AND user_id=?`, id, userID).Scan(&l.Title, &scope); err == nil {
+			l.URL = "/work-records?session=" + id
+			if scope == "inspirations" {
+				l.URL = "/inspirations?session=" + id
+			}
 		}
 	case "project":
 		if v, e := s.GetProject(ctx, userID, id); e == nil {

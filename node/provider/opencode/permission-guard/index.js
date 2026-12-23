@@ -11,6 +11,12 @@ export default {
   async setup(ctx) {
     const noTools = ctx.options.disableTools === true;
     const instructions = ctx.options.instructions ?? [];
+    const escapeXML = (value) =>
+      String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
     const boundSkills = new Map((ctx.options.boundSkills ?? []).map((skill) => [skill.id, skill.path]));
     // V2 sources are additive and include HOME compatibility/built-in Skills.
     // Filter the native registry itself (not just autoinvoke or its prompt),
@@ -91,7 +97,7 @@ export default {
         const skills = (await ctx.skill.list()).data.filter((skill) => boundSkills.get(skill.id) === skill.path && skill.description !== undefined && skill.autoinvoke !== false);
         const catalog = skills.length === 0 ? "No skills are currently available." : [
           "<available_skills>",
-          ...skills.map((skill) => `  <skill>\n    <id>${skill.id}</id>\n    <name>${skill.name}</name>\n    <description>${skill.description}</description>\n  </skill>`),
+          ...skills.map((skill) => `  <skill>\n    <id>${escapeXML(skill.id)}</id>\n    <name>${escapeXML(skill.name)}</name>\n    <description>${escapeXML(skill.description)}</description>\n  </skill>`),
           "</available_skills>",
         ].join("\n");
         event.system.push({ type: "text", text: "Only the following currently host-bound Skills are available; this catalog supersedes historical Skill guidance.\n" + catalog });

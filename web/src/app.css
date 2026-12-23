@@ -55,9 +55,11 @@
   --color-queued-subtle: #fff6d9;
   --color-code: #09090b;
 
-  /* 语义颜色别名（text-secondary / text-muted 简写） */
+  /* 语义颜色别名（text-secondary / text-muted / bg-subtle / info 简写） */
   --color-secondary: #64636e;
   --color-muted: #6b6b73;
+  --color-subtle: var(--color-surface-subtle);
+  --color-info: #2563eb;
 
   /* 缓动 canon（Hallmark）：进入减速、退出加速、强调轻微 */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -144,6 +146,8 @@
   --color-code: #e4e4e7;
   --color-secondary: #9f9fa9;
   --color-muted: #96969e;
+  --color-subtle: var(--color-surface-subtle);
+  --color-info: #60a5fa;
   --color-surface-2: #27272a;
   --color-inverse-canvas: #050506;
   --color-report-blue: #59a6ff;
@@ -245,7 +249,7 @@
 
 /* Inputs use in-bounds border/color feedback instead of an outer focus ring.
    Keep the ring for buttons, navigation and other non-input keyboard targets. */
-:focus-visible:not(:is(input, select, textarea, [contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="listbox"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="spinbutton"], .am-input, .am-textarea, .am-select, .am-switch, .am-switch__track, .am-model-picker, .am-field__control, .am-field__control button, .am-model-picker__button, .am-model-picker__trigger, .cm-editor, .cm-content, .ProseMirror)) {
+:focus-visible:not(:is(input, select, textarea, [contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="listbox"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="spinbutton"], .am-input, .am-textarea, .am-select, .am-select__control, .am-switch, .am-switch__track, .am-model-picker, .am-field__control, .am-model-picker__button, .am-model-picker__trigger, .cm-editor, .cm-content, .ProseMirror)) {
   outline: 2px solid var(--color-accent-text) !important;
   outline-offset: 2px !important;
 }

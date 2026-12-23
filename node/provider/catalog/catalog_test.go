@@ -28,7 +28,7 @@ func TestClaudeDirectoryIsDiscoveredWithHonestCapabilities(t *testing.T) {
 	for _, feature := range []string{"streaming", "resume", "interrupt", "read_only", "file_bridge"} {
 		if !definition.Metadata.Supports(feature) { t.Errorf("missing implemented capability %s", feature) }
 	}
-	for _, feature := range []string{"approval", "steer", "images", "skills", "computer_use"} {
+	for _, feature := range []string{"steer", "images", "skills", "computer_use"} {
 		if definition.Metadata.Supports(feature) { t.Errorf("advertised unsupported capability %s", feature) }
 	}
 	project := catalog.NewOutputProjection(100)
@@ -37,18 +37,42 @@ func TestClaudeDirectoryIsDiscoveredWithHonestCapabilities(t *testing.T) {
 	if !project("provider.error", map[string]any{"provider_id":"claude","message":"API error"}).Ignore { t.Fatal("Claude API failure became assistant answer") }
 }
 
+func TestPiDirectoryIsDiscoveredWithHonestCapabilities(t *testing.T) {
+	definition, ok := catalog.Lookup("pi")
+	if !ok || definition.Metadata.Command != "pi" || definition.Metadata.DisplayName != "Pi" {
+		t.Fatalf("Pi directory was not discovered: %+v", definition.Metadata)
+	}
+	if err := definition.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, feature := range []string{"streaming", "resume", "interrupt", "approval", "steer", "images", "read_only", "no_tools", "skills", "file_bridge", "mcp_tools"} {
+		if !definition.Metadata.Supports(feature) {
+			t.Errorf("missing implemented capability %s", feature)
+		}
+	}
+	project := catalog.NewOutputProjection(100)
+	delta := project("output.delta", map[string]any{"provider_id": "pi", "message_id": "pi-msg-1", "text": "hello "})
+	if delta.Ignore || delta.Replace || delta.ID != "pi-msg-1" || delta.Text != "hello " {
+		t.Fatalf("Pi delta not projected: %+v", delta)
+	}
+	answer := project("output.snapshot", map[string]any{"provider_id": "pi", "id": "pi-msg-1", "text": "hello world", "final": true})
+	if answer.Ignore || !answer.Final || !answer.Replace || answer.Text != "hello world" {
+		t.Fatalf("Pi final snapshot not projected: %+v", answer)
+	}
+}
+
 func TestCapabilitiesKeepCatalogFlagsForKnownProviders(t *testing.T) {
 	manifest := provider.CapabilityManifest{
 		Provider: "codex", Available: true, Authenticated: true,
 		Streaming: true, Models: []string{"m"}, UnavailableReasonCode: "probe_failed",
 	}
 	capabilities := catalog.Capabilities("codex", manifest)
-	for _, key := range []string{"streaming", "read_only", "file_bridge", "skills", "computer_use", "display_name", "command", "description", "diagnostic_steps", "provider_api_version", "unavailable_reason_code"} {
+	for _, key := range []string{"streaming", "read_only", "file_bridge", "mcp_tools", "skills", "computer_use", "display_name", "command", "description", "diagnostic_steps", "provider_api_version", "unavailable_reason_code"} {
 		if _, ok := capabilities[key]; !ok {
 			t.Fatalf("missing %q in %+v", key, capabilities)
 		}
 	}
-	if capabilities["read_only"] != true || capabilities["file_bridge"] != true || capabilities["display_name"] != "Codex" {
+	if capabilities["read_only"] != true || capabilities["file_bridge"] != true || capabilities["mcp_tools"] != true || capabilities["display_name"] != "Codex" {
 		t.Fatalf("wrong catalog projection: %+v", capabilities)
 	}
 	unknown := catalog.Capabilities("futurecli", manifest)

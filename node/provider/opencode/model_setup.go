@@ -236,6 +236,25 @@ func (modelSetup) Save(ctx context.Context, input nodeprotocol.ModelProviderInpu
 	return modelView(entry, p), nil
 }
 
+func isOpenAIReasoningModel(model string) bool {
+	base := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(base, '/'); idx >= 0 {
+		base = base[idx+1:]
+	}
+	switch {
+	case base == "o1" || strings.HasPrefix(base, "o1-"):
+		return true
+	case base == "o3" || strings.HasPrefix(base, "o3-"):
+		return true
+	case base == "o4" || strings.HasPrefix(base, "o4-"):
+		return true
+	case strings.HasPrefix(base, "gpt-5"):
+		return true
+	default:
+		return false
+	}
+}
+
 func (modelSetup) Test(ctx context.Context, input nodeprotocol.ModelProviderInput) (nodeprotocol.ModelProviderTestResult, error) {
 	modelSetupMu.Lock()
 	stored, err := readModelSetup()
@@ -251,15 +270,21 @@ func (modelSetup) Test(ctx context.Context, input nodeprotocol.ModelProviderInpu
 	result := nodeprotocol.ModelProviderTestResult{Code: "unreachable"}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	const testOutputTokenBudget = 512
 	endpoint := entry.BaseURL + "/chat/completions"
-	body := map[string]any{"model": entry.Model, "messages": []any{map[string]string{"role": "user", "content": "Hello"}}, "stream": false, "max_tokens": 64}
+	body := map[string]any{"model": entry.Model, "messages": []any{map[string]string{"role": "user", "content": "Hello"}}, "stream": false}
+	if p.Protocol == "openai" && isOpenAIReasoningModel(entry.Model) {
+		body["max_completion_tokens"] = testOutputTokenBudget
+	} else {
+		body["max_tokens"] = testOutputTokenBudget
+	}
 	switch p.Protocol {
 	case "anthropic":
 		endpoint = entry.BaseURL + "/messages"
 		delete(body, "stream")
 	case "google":
 		endpoint = entry.BaseURL + "/models/" + url.PathEscape(entry.Model) + ":generateContent"
-		body = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": "Hello"}}}}, "generationConfig": map[string]int{"maxOutputTokens": 64}}
+		body = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": "Hello"}}}}, "generationConfig": map[string]int{"maxOutputTokens": testOutputTokenBudget}}
 	}
 	payload, _ := json.Marshal(body)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -312,21 +337,37 @@ func (modelSetup) Test(ctx context.Context, input nodeprotocol.ModelProviderInpu
 	}
 	var value struct {
 		Choices []struct {
-			Message struct {
-				Content json.RawMessage `json:"content"`
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content          json.RawMessage `json:"content"`
+				ReasoningContent string          `json:"reasoning_content"`
+				Reasoning        string          `json:"reasoning"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage struct {
+			CompletionTokens        int `json:"completion_tokens"`
+			CompletionTokensDetails struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+		} `json:"usage"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
 		} `json:"content"`
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
-					Text string `json:"text"`
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		UsageMetadata struct {
+			ThoughtsTokenCount   int `json:"thoughtsTokenCount"`
+			CandidatesTokenCount int `json:"candidatesTokenCount"`
+		} `json:"usageMetadata"`
 	}
 	if json.Unmarshal(raw, &value) != nil {
 		result.Code = "invalid_response"
@@ -339,11 +380,29 @@ func (modelSetup) Test(ctx context.Context, input nodeprotocol.ModelProviderInpu
 			if json.Unmarshal(choice.Message.Content, &text) == nil && strings.TrimSpace(text) != "" {
 				valid = true
 			}
+			var parts []struct {
+				Text string `json:"text"`
+			}
+			if !valid && json.Unmarshal(choice.Message.Content, &parts) == nil {
+				for _, part := range parts {
+					if strings.TrimSpace(part.Text) != "" {
+						valid = true
+						break
+					}
+				}
+			}
+			if strings.TrimSpace(choice.Message.ReasoningContent) != "" || strings.TrimSpace(choice.Message.Reasoning) != "" {
+				valid = true
+			}
+			if value.Usage.CompletionTokensDetails.ReasoningTokens > 0 || (choice.FinishReason == "length" && value.Usage.CompletionTokens > 0) {
+				valid = true
+			}
 		}
 	}
 	if p.Protocol == "anthropic" {
 		for _, content := range value.Content {
-			if content.Type == "text" && strings.TrimSpace(content.Text) != "" {
+			if (content.Type == "text" && strings.TrimSpace(content.Text) != "") ||
+				(content.Type == "thinking" && strings.TrimSpace(content.Thinking) != "") {
 				valid = true
 			}
 		}
@@ -351,9 +410,12 @@ func (modelSetup) Test(ctx context.Context, input nodeprotocol.ModelProviderInpu
 	if p.Protocol == "google" {
 		for _, candidate := range value.Candidates {
 			for _, part := range candidate.Content.Parts {
-				if strings.TrimSpace(part.Text) != "" {
+				if strings.TrimSpace(part.Text) != "" || part.Thought {
 					valid = true
 				}
+			}
+			if value.UsageMetadata.ThoughtsTokenCount > 0 || (candidate.FinishReason == "MAX_TOKENS" && value.UsageMetadata.CandidatesTokenCount > 0) {
+				valid = true
 			}
 		}
 	}

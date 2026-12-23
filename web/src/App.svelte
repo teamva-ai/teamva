@@ -11,8 +11,10 @@
   import ErrorNotice from "./components/ErrorNotice.svelte";
   import Toast from "./components/Toast.svelte";
   import RemoteLogin from "./pages/RemoteLogin.svelte";
+  import RelayConnect from "./pages/RelayConnect.svelte";
   import Modal from "./ui/Modal.svelte";
   import { remoteAuth } from "./lib/remoteAuth.svelte";
+  import { isRelayActive, restoreRelaySessionIfPossible, wasRelayMode } from "./lib/relay";
 
   interface AuthBootstrap {
     csrf_token: string;
@@ -54,8 +56,15 @@
 
   const me = createQuery<User>(() => ({
     queryKey: ["me"],
-    enabled: location.path !== "/remote/login",
+    enabled: location.path !== "/remote/login" && location.path !== "/relay",
     queryFn: async () => {
+      if (!isRelayActive() && wasRelayMode()) {
+        const restoredRelay = await restoreRelaySessionIfPossible();
+        if (!restoredRelay || !isRelayActive()) {
+          navigate("/relay", { replace: true });
+          throw new Error("E2E relay session disconnected");
+        }
+      }
       const restored = await api<AuthBootstrap>("/auth/local-session", {
         method: "POST",
         body: {}
@@ -69,6 +78,12 @@
   }));
 
   $effect(() => {
+    if (me.isError && !isRelayActive() && wasRelayMode() && location.path !== "/relay") {
+      navigate("/relay", { replace: true });
+    }
+  });
+
+  $effect(() => {
     if (me.data && location.path === "/") {
       navigate("/workbench", { replace: true });
     }
@@ -76,10 +91,10 @@
 
   const onboarding = createQuery<Onboarding>(() => ({
     queryKey: ["onboarding"],
-    enabled: Boolean(me.data) && location.path !== "/remote/login",
+    enabled: Boolean(me.data) && location.path !== "/remote/login" && location.path !== "/relay",
     queryFn: () => api<Onboarding>("/system/onboarding"),
     staleTime: 5_000,
-    refetchInterval: 15_000
+    refetchInterval: (query) => (query.state.data && !query.state.data.needed ? false : 15_000)
   }));
 
   // The guide is a modal over the running app: the default entry point opens it
@@ -110,7 +125,7 @@
   });
 
   $effect(() => {
-    if (location.path !== "/remote/login" && me.data && !ConsoleShellComponent) {
+    if (location.path !== "/remote/login" && location.path !== "/relay" && me.data && !ConsoleShellComponent) {
       void loadShell();
     }
   });
@@ -121,7 +136,10 @@
     const check = () => {
       void api<void>("/auth/remote-session").catch(() => {});
     };
-    const timer = setInterval(check, 15_000);
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      check();
+    }, 15_000);
     window.addEventListener("focus", check);
     return () => {
       clearInterval(timer);
@@ -133,6 +151,8 @@
 <div class="contents"><Toast /></div>
 {#if location.path === "/remote/login"}
   <RemoteLogin />
+{:else if location.path === "/relay"}
+  <RelayConnect />
 {:else if me.isLoading}
   <Loading label={t("common.loading")} />
 {:else if me.isError || shellError}

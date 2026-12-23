@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -259,9 +260,11 @@ func addDiagnosticLog(archive *zip.Writer, dataDir, relativePath string, size in
 	if !openedInfo.Mode().IsRegular() || !os.SameFile(sourceInfo, openedInfo) {
 		return 0, errors.New("source changed while preparing diagnostics")
 	}
-	start := int64(0)
-	if size > diagnosticLogLimit {
-		start = size - diagnosticLogLimit
+	truncated := false
+	actualSize := openedInfo.Size()
+	if actualSize > diagnosticLogLimit {
+		truncated = true
+		start := actualSize - diagnosticLogLimit
 		if _, err := file.Seek(start, io.SeekStart); err != nil {
 			return 0, err
 		}
@@ -269,6 +272,13 @@ func addDiagnosticLog(archive *zip.Writer, dataDir, relativePath string, size in
 	content, err := io.ReadAll(io.LimitReader(file, diagnosticLogLimit))
 	if err != nil {
 		return 0, err
+	}
+	if truncated {
+		// Advance past the first newline so tail truncation never slices
+		// mid-UTF-8 codepoint or mid-keyword (e.g. "earer <secret>").
+		if newline := bytes.IndexByte(content, '\n'); newline >= 0 {
+			content = content[newline+1:]
+		}
 	}
 	redacted := []byte(redactLogText(string(content)))
 	header := &zip.FileHeader{

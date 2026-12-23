@@ -115,6 +115,8 @@ func (b *ToolBroker) call(ctx context.Context, tool string, payload map[string]a
 	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
 		deadline = contextDeadline
 	}
+	callCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	request := nodeprotocol.NodeRequest{
 		RequestID:      requestID,
 		Tool:           tool,
@@ -126,10 +128,10 @@ func (b *ToolBroker) call(ctx context.Context, tool string, payload map[string]a
 		DeadlineUnix:   deadline.Unix(),
 		IdempotencyKey: idempotencyKey,
 	}
-	if err := ctx.Err(); err != nil {
+	if err := callCtx.Err(); err != nil {
 		return nil, fmt.Errorf("tool %s: %w", tool, err)
 	}
-	result, err := b.caller.SendToolRequest(ctx, request)
+	result, err := b.caller.SendToolRequest(callCtx, request)
 	if err != nil {
 		return nil, fmt.Errorf("tool %s: %w", tool, err)
 	}

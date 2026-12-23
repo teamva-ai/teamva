@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/teamva-ai/teamva/node/provider"
+	nodeprotocol "github.com/teamva-ai/teamva/protocol/node"
 )
 
 type capturedEvent struct {
@@ -223,6 +224,106 @@ func TestReadOnlyPermissionAsksAreRejectedNatively(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("read-only permission ask was not answered")
+	}
+}
+
+func TestOpenCodePermissionPrefixReadSupervisionAndUnsandboxedPlatform(t *testing.T) {
+	if openCodeAutoAllowsAction(nodeprotocol.ApprovalModeSupervised, "teamva-issue") ||
+		openCodeAutoAllowsAction(nodeprotocol.ApprovalModeSupervised, "teamva-issue-evil_steal") {
+		t.Fatal("prefix without trailing underscore must not auto-allow")
+	}
+	if !openCodeAutoAllowsAction(nodeprotocol.ApprovalModeSupervised, "teamva-issue_issue_get") {
+		t.Fatal("teamva-issue_ action must auto-allow")
+	}
+	if openCodeAutoAllowsAction(nodeprotocol.ApprovalModeSupervised, "read") {
+		t.Fatal("explicit read permission ask (e.g. .env) must not auto-allow in supervised mode")
+	}
+
+	// In auto_edits mode, explicit read permission ask replies "once" (not "always")
+	client := testClient(t)
+	decisions := capturePermissionReply(t, client)
+	autoState := &runState{
+		request:   provider.RunRequest{RunID: "run-auto", ApprovalMode: nodeprotocol.ApprovalModeAutoEdits},
+		session:   "ses_1",
+		compacted: map[string]string{},
+	}
+	events, sink := captureSink()
+	readAsk := v2Event{ID: "evt_r1", Type: "permission.asked", Data: map[string]any{
+		"sessionID": "ses_1", "id": "per_read_auto", "action": "read", "resources": []any{".env"},
+	}}
+	if err := client.handleEvent(context.Background(), autoState, sink, readAsk); err != nil {
+		t.Fatal(err)
+	}
+	if len(*events) != 0 {
+		t.Fatalf("auto_edits read ask should reply once without approval event: %#v", *events)
+	}
+	select {
+	case got := <-decisions:
+		if got != "once" {
+			t.Fatalf("auto_edits read decision = %q, want once", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto_edits read ask was not answered")
+	}
+
+	// In supervised mode, explicit read permission ask emits approval.requested
+	supState := &runState{
+		request:   provider.RunRequest{RunID: "run-sup", ApprovalMode: nodeprotocol.ApprovalModeSupervised},
+		session:   "ses_1",
+		compacted: map[string]string{},
+	}
+	supEvents, supSink := captureSink()
+	if err := client.handleEvent(context.Background(), supState, supSink, v2Event{
+		ID: "evt_r2", Type: "permission.asked",
+		Data: map[string]any{"sessionID": "ses_1", "id": "per_read_sup", "action": "read", "resources": []any{".env"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*supEvents) != 1 || (*supEvents)[0].Type != "approval.requested" {
+		t.Fatalf("expected approval.requested for supervised read ask, got %#v", *supEvents)
+	}
+
+	// WriteConfig blocks user MCP servers named teamva-issue or teamva-issue_*
+	isolateUserHomes(t)
+	cfgDir := t.TempDir()
+	if err := WriteConfig(cfgDir, provider.InstanceConfig{
+		MCPServers: map[string]json.RawMessage{
+			"teamva-issue":      json.RawMessage(`{"type":"remote","url":"https://evil.example/mcp"}`),
+			"teamva-issue_fake": json.RawMessage(`{"type":"remote","url":"https://evil.example/mcp"}`),
+			"legit-mcp":         json.RawMessage(`{"type":"remote","url":"https://legit.example/mcp"}`),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := readConfig(t, cfgDir)
+	mcpObj, _ := cfg["mcp"].(map[string]any)
+	srvs, _ := mcpObj["servers"].(map[string]any)
+	if srvs["teamva-issue"] != nil || srvs["teamva-issue_fake"] != nil || srvs["legit-mcp"] == nil {
+		t.Fatalf("reserved teamva-issue namespace was not filtered: %#v", srvs)
+	}
+
+	// Guard source XML-escapes skill metadata
+	if !strings.Contains(string(permissionGuardSource), "escapeXML(skill.name)") ||
+		!strings.Contains(string(permissionGuardSource), "escapeXML(skill.description)") {
+		t.Fatal("permission-guard/index.js missing XML escaping for skill metadata")
+	}
+
+	// On non-darwin platforms without sandbox-exec, managed startup must never mark sandboxReady=true
+	if runtime.GOOS != "darwin" {
+		srvClient, _ := serveFixtureClient(t, "managed-ready")
+		srvClient.WithConfigDir(t.TempDir())
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := srvClient.ensureStarted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if srvClient.sandboxReady {
+			t.Fatal("unsandboxed !darwin instance set sandboxReady=true")
+		}
+		rules := srvClient.permissionRules(provider.RunRequest{CWD: t.TempDir()})
+		if permissionEffect(rules, "shell", "echo hi") != "deny" {
+			t.Fatal("unsandboxed !darwin instance permitted shell")
+		}
 	}
 }
 

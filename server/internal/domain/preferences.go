@@ -19,6 +19,10 @@ const (
 	ThemeSystem = "system"
 	ThemeLight  = "light"
 	ThemeDark   = "dark"
+
+	ApprovalModeFullAccess = "full_access"
+	ApprovalModeAutoEdits  = "auto_edits"
+	ApprovalModeSupervised = "supervised"
 )
 
 // UserPreferences is the server-authoritative user interface configuration.
@@ -31,6 +35,7 @@ type UserPreferences struct {
 	LocaleExplicit bool       `json:"locale_explicit"`
 	Theme          string     `json:"theme"`
 	AllowWrite     bool       `json:"allow_write"`
+	ApprovalMode   string     `json:"approval_mode"`
 	Appearance     Appearance `json:"appearance"`
 	Version        int64      `json:"version"`
 }
@@ -109,7 +114,7 @@ func DefaultUserPreferences(userID, locale string) UserPreferences {
 	}
 	return UserPreferences{
 		UserID: userID, Locale: canonical, Theme: ThemeSystem,
-		AllowWrite: false, LocaleExplicit: false, Version: 1,
+		AllowWrite: false, ApprovalMode: ApprovalModeFullAccess, LocaleExplicit: false, Version: 1,
 		Appearance: Appearance{Palette: "default"},
 	}
 }
@@ -154,5 +159,25 @@ func IsSupportedTheme(value string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func IsSupportedApprovalMode(value string) bool {
+	switch value {
+	case ApprovalModeFullAccess, ApprovalModeAutoEdits, ApprovalModeSupervised:
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeApprovalMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case ApprovalModeAutoEdits:
+		return ApprovalModeAutoEdits
+	case ApprovalModeSupervised:
+		return ApprovalModeSupervised
+	default:
+		return ApprovalModeFullAccess
 	}
 }

@@ -12,8 +12,14 @@
   let {
     provider,
     name,
-    compact = false
-  }: { provider: string; name: string; compact?: boolean } = $props();
+    compact = false,
+    onSaved
+  }: {
+    provider: string;
+    name: string;
+    compact?: boolean;
+    onSaved?: (value: ProgrammingToolExecutable) => void;
+  } = $props();
 
   const executables = createQuery<Page<ProgrammingToolExecutable>>(() => ({
     queryKey: ["programming-tool-executables"],
@@ -99,10 +105,12 @@
             items: previous.items.map((entry) => entry.provider === submission.provider ? value : entry)
           } : previous
         );
+        void queryClient.invalidateQueries({ queryKey: ["agent-services"] });
         if (!destroyed && provider === submission.provider) {
           if (editVersion === submission.editVersion && draft === submission.path) draft = value.path;
           syncedPath = value.path;
           saved = !queued && draft === value.path;
+          onSaved?.(value);
         }
       } catch (error) {
         if (!destroyed && provider === submission.provider) saveError = error;
@@ -169,6 +177,15 @@
           }
         }}
       />
+      <Button
+        class="shrink-0"
+        type="button"
+        disabled={executables.isLoading || !item || saving || syncedPath === null || draft === syncedPath}
+        onpointerdown={(event) => event.preventDefault()}
+        onclick={() => save(draft)}
+      >
+        {t("work.apply")}
+      </Button>
       {#if saving || saved}
         <span role="status" class="inline-flex items-center gap-1 text-2xs text-muted">
           {#if saving}<LoaderCircle size={14} class="animate-spin" />{t("programmingTools.executableSaving")}

@@ -47,4 +47,71 @@ describe("work history",()=>{
     expect(Object.keys(workTranslations)).toHaveLength(9);
     for(const dict of Object.values(workTranslations)){expect(Object.keys(dict)).toEqual(Object.keys(workTranslations["en-US"]));expect(Object.values(dict).every(v=>typeof v==="string"&&v.length>0)).toBe(true);}
   });
+  it("localizes git/resource/checkpoint action labels, guards invalid timestamps, and deduplicates project_id from saved filters",async()=>{
+    const extraRecords = [
+      { ...record, id: "op_commit", action: "project.commit", object_type: "project", title: "Repo commit", occurred_at: "not-a-valid-date" },
+      { ...record, id: "op_merge", action: "project.merge-worktree", object_type: "project", title: "Worktree merge" },
+      { ...record, id: "op_pr", action: "project.create-pr", object_type: "project", title: "PR creation" },
+      { ...record, id: "op_val", action: "resource.validate", object_type: "resource", title: "Resource check" }
+    ];
+    const queries: WorkQuery[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = String(input);
+      let data: unknown = { items: [] };
+      if (path.endsWith("/work-record-filters")) {
+        data = {
+          items: [{
+            id: "flt_proj",
+            name: "Saved Project A",
+            version: 1,
+            created_at: "2026-09-16T00:00:00Z",
+            updated_at: "2026-09-16T00:00:00Z",
+            query: {
+              filter: {
+                join: "and",
+                conditions: [
+                  { field: "project_id", operator: "eq", value: "project-test" },
+                  { field: "action", operator: "contains", value: "project" }
+                ]
+              }
+            }
+          }]
+        };
+      } else if (path.endsWith("/work-records/query")) {
+        queries.push(JSON.parse(String(init?.body)));
+        data = { items: extraRecords, total: extraRecords.length };
+      }
+      return new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
+    }));
+
+    render(ConsolePageTestHost, { page: WorkRecords });
+    expect(await screen.findByText("Repo commit")).toBeInTheDocument();
+    expect(screen.queryByText("project.commit")).not.toBeInTheDocument();
+    expect(screen.queryByText("project.merge-worktree")).not.toBeInTheDocument();
+    expect(screen.queryByText("project.create-pr")).not.toBeInTheDocument();
+    expect(screen.queryByText("resource.validate")).not.toBeInTheDocument();
+
+    const savedFilterSelect = screen.getByRole("combobox", { name: t("work.saved") });
+    await fireEvent.change(savedFilterSelect, { target: { value: "flt_proj" } });
+    const projectSelect = screen.getByRole("combobox", { name: t("work.project") }) as HTMLSelectElement;
+    await waitFor(() => expect(projectSelect.value).toBe("project-test"));
+
+    await fireEvent.change(projectSelect, { target: { value: "" } });
+    await fireEvent.click(screen.getByRole("button", { name: t("work.apply") }));
+    await waitFor(() => {
+      const last = queries.at(-1);
+      const conds = (last?.filter && "conditions" in last.filter ? last.filter.conditions : undefined) ?? [];
+      const projectConds = conds.filter((c) => "field" in c && c.field === "project_id");
+      expect(projectConds).toEqual([]);
+    });
+
+    await fireEvent.change(projectSelect, { target: { value: "project-test" } });
+    await fireEvent.click(screen.getByRole("button", { name: t("work.apply") }));
+    await waitFor(() => {
+      const last = queries.at(-1);
+      const conds = (last?.filter && "conditions" in last.filter ? last.filter.conditions : undefined) ?? [];
+      const projectConds = conds.filter((c) => "field" in c && c.field === "project_id");
+      expect(projectConds).toEqual([{ field: "project_id", operator: "eq", value: "project-test" }]);
+    });
+  });
 });

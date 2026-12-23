@@ -51,7 +51,12 @@
     // every old lifecycle key.
     if (hadAuthority) {
       mounted = {};
-      if (typeof IntersectionObserver === "undefined") {
+      if (lazyObserver) {
+        for (const node of pending.keys()) {
+          lazyObserver.unobserve(node);
+          lazyObserver.observe(node);
+        }
+      } else if (typeof IntersectionObserver === "undefined") {
         queueMicrotask(() => {
           if (observedTargetsAuthority !== authority) return;
           for (const id of pending.values()) mountTarget(id);

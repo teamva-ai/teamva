@@ -5,6 +5,7 @@ import { localizedAPIErrorMessage, unknownAPIErrorMessage } from "./localizedMes
 import type { Envelope } from "./types";
 import { remoteAuth, requireRemoteLogin } from "./remoteAuth.svelte";
 import { workClientHeaders } from "./workRecords";
+import { getActiveRelay, restoreRelaySessionIfPossible, wasRelayMode } from "./relay";
 
 export interface APIErrorBody {
   error?: {
@@ -74,13 +75,47 @@ async function request<T>(path: string, options: RequestOptions): Promise<T> {
       headers["X-CSRF-Token"] = session.csrf;
     }
   }
-  const response = await fetch(`${apiBaseURL}${path}`, {
-    method,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    headers,
-    signal: options.signal,
-    credentials: "include"
-  });
+  let response: Response;
+  let activeRelay = getActiveRelay();
+  if (!activeRelay && wasRelayMode()) {
+    await restoreRelaySessionIfPossible();
+    activeRelay = getActiveRelay();
+    if (!activeRelay) {
+      throw new APIError(503, {
+        error: {
+          code: "relay_disconnected",
+          message: "E2E relay session disconnected",
+          retryable: true
+        }
+      });
+    }
+  }
+  if (activeRelay) {
+    const relayRes = await activeRelay.request(method, `${apiBaseURL}${path}`, {
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal
+    });
+    const isNullBodyStatus =
+      relayRes.status === 101 ||
+      relayRes.status === 204 ||
+      relayRes.status === 205 ||
+      relayRes.status === 304;
+    const bodyCopy = isNullBodyStatus ? null : new Uint8Array(relayRes.body.byteLength);
+    if (bodyCopy) bodyCopy.set(relayRes.body);
+    response = new Response(bodyCopy ? bodyCopy.buffer : null, {
+      status: relayRes.status,
+      headers: relayRes.headers
+    });
+  } else {
+    response = await fetch(`${apiBaseURL}${path}`, {
+      method,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      headers,
+      signal: options.signal,
+      credentials: "include"
+    });
+  }
   if (response.headers.get("X-Teamva-Remote") === "true") remoteAuth.active = true;
   if (response.status === 204) {
     return undefined as T;

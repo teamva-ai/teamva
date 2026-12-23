@@ -154,6 +154,40 @@ func (s *SQLite) WriteRunIssueComment(ctx context.Context, userID, computerID, r
 		// append_new is only meaningful for ordinary sessions: honoring it here
 		// would create working comments that Goal settlement never owns/finishes.
 		comment, err = findSQLiteRunSessionComment(ctx, tx, scope, runID)
+		if err == nil && comment.ID != "" && scope.GoalID == "" && comment.RunID != runID {
+			// A subsequent Run in the same session must not overwrite an earlier
+			// Run's comment when that earlier Run is referenced by a work-items
+			// batch (overwriting run_id breaks upstream DAG result lookups), or
+			// when dispatching a new work batch on a comment that already owns one.
+			if len(input.WorkItems) > 0 {
+				_, hasWorkBatch, batchErr := readSQLiteIssueWorkBatch(ctx, tx, scope.IssueID, comment.ID)
+				if batchErr != nil {
+					return RunIssueCommentResult{}, batchErr
+				}
+				if hasWorkBatch {
+					comment = domain.IssueComment{}
+				}
+			}
+			if comment.ID != "" && comment.RunID != "" {
+				var referenced bool
+				refErr := tx.QueryRowContext(ctx, `
+					SELECT EXISTS(
+						SELECT 1 FROM app_metadata batch
+						WHERE batch.key GLOB ?
+						  AND EXISTS (
+						      SELECT 1 FROM json_each(batch.value, '$.items') item
+						      WHERE json_extract(item.value, '$.run_id') = ?
+						  )
+					)
+				`, issueWorkPrefix+scope.IssueID+":*", comment.RunID).Scan(&referenced)
+				if refErr != nil {
+					return RunIssueCommentResult{}, refErr
+				}
+				if referenced {
+					comment = domain.IssueComment{}
+				}
+			}
+		}
 	}
 	if err != nil {
 		return RunIssueCommentResult{}, err
@@ -183,12 +217,15 @@ func (s *SQLite) WriteRunIssueComment(ctx context.Context, userID, computerID, r
 			}
 			comment.EditedAt, _ = sqliteParseNullTime(sql.NullString{String: now, Valid: true})
 		}
+		updateRunID := input.CommentID == "" && scope.GoalID == ""
 		var updated sql.Result
 		updated, err = tx.ExecContext(ctx, `
-			UPDATE issue_comments SET body = ?, status = ?, version = version + 1,
+			UPDATE issue_comments SET body = ?, status = ?,
+			    run_id = CASE WHEN ? THEN ? ELSE run_id END,
+			    version = version + 1,
 			    edited_at = CASE WHEN ? THEN ? ELSE edited_at END, updated_at = ?
 			WHERE id = ? AND version = ? AND deleted_at IS NULL
-		`, input.Body, commentStatus, boolInt(changed), now, now, comment.ID, comment.Version)
+		`, input.Body, commentStatus, boolInt(updateRunID), runID, boolInt(changed), now, now, comment.ID, comment.Version)
 		if err == nil {
 			rows, rowsErr := updated.RowsAffected()
 			if rowsErr != nil {

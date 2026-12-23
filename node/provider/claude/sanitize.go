@@ -2,6 +2,7 @@ package claude
 
 import (
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	nodeprotocol "github.com/teamva-ai/teamva/protocol/node"
@@ -102,6 +103,7 @@ func (r redactor) diagnostic(payload map[string]any) map[string]any {
 }
 
 type eventBoundary struct {
+	mu       sync.Mutex
 	redactor redactor
 	streams  map[string]*secretPieces
 	send     func(string, map[string]any) error
@@ -111,6 +113,8 @@ func newEventBoundary(r redactor, send func(string, map[string]any) error) *even
 	return &eventBoundary{redactor: r, streams: map[string]*secretPieces{}, send: send}
 }
 func (b *eventBoundary) emit(kind string, payload map[string]any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	copyPayload := make(map[string]any, len(payload))
 	for key, value := range payload {
 		copyPayload[key] = value

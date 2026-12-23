@@ -17,7 +17,9 @@
     "darkMode": "Dark mode",
     "lightMode": "Light mode",
     "confirmDelete": "Delete? This cannot be undone.",
-    "unsavedChanges": "You have unsaved changes. Leave anyway?"
+    "unsavedChanges": "You have unsaved changes. Leave anyway?",
+    "error": "Error",
+    "empty": "Empty"
   },
   "status": {
     "idle": "Idle",
@@ -151,7 +153,8 @@
     "recentActivity": "Recently updated",
     "title": "Overview",
     "noProjectNote": "No project note",
-    "newIssue": "New task"
+    "newIssue": "New task",
+    "openTasks": "Open tasks"
   },
   "resources": {
     "notFound": "This resource was not found in this project",
@@ -167,6 +170,8 @@
     "path": "Path",
     "status": "Status",
     "updatedAt": "Updated",
+    "browse": "Browse",
+    "operations": "Actions",
     "open": "Open",
     "openWith": "Open code directory",
     "openCodeDirectory": "Open the code directory with a local app",
@@ -558,7 +563,41 @@
     "computerUseInstalled": "open-computer-use {{version}} installed",
     "computerUseInstallHint": "Install it above if missing; open-computer-use will then request Accessibility and Screen Recording access.",
     "computerUseInstalling": "Installing…",
-    "computerUseNotInstalled": "open-computer-use is not installed"
+    "computerUseNotInstalled": "open-computer-use is not installed",
+    "approvalMode": "Command & tool approvals",
+    "approvalModeHint": "Control whether agents pause for approval before running commands or editing files",
+    "approvalFullAccess": "Full access (default)",
+    "approvalAutoEdits": "Auto-accept edits, approve commands",
+    "approvalSupervised": "Supervised (approve edits and commands)",
+    "relayTab": "E2E Relay",
+    "relayTitle": "E2E Encrypted Relay (Public Access)",
+    "relayDesc": "Expose your local Teamva through a self-hosted Rust blind relay (relay/). End-to-end encryption (X25519 + PSK + AES-256-GCM) decrypts only between your client and host.",
+    "relayStatusLabel": "Status: ",
+    "relayStatusConnected": "Connected",
+    "relayStatusReconnecting": "Reconnecting…",
+    "relayStatusDisabled": "Disabled",
+    "relayEnableToggle": "Enable E2E encrypted relay",
+    "relayUrl": "Public relay URL",
+    "relayUrlHint": "Supports wss://, ws://, https://, or http://",
+    "relayTunnelId": "Tunnel ID",
+    "relayTunnelIdHint": "4-64 characters: letters, digits, - or _",
+    "relayHostToken": "Host registration token (optional)",
+    "relayHostTokenHint": "Required only if the relay runs with --token; leave blank to keep",
+    "relayPassphrase": "E2E pairing passphrase",
+    "relayPassphraseHint": "At least 8 characters; stored locally (0600) and never sent to the relay",
+    "relayKeepSecret": "Configured; leave blank to keep",
+    "relaySave": "Save relay settings",
+    "relaySavedEnabled": "Saved and started E2E relay tunnel",
+    "relaySavedDisabled": "E2E relay disabled",
+    "relayClientCmdTitle": "Native client proxy command (immune to hostile CA MITM)",
+    "relayBrowserUrlTitle": "Direct browser URL (requires relay --web-dir)",
+    "relayCopy": "Copy",
+    "relayCopied": "Copied",
+    "relayConnectTitle": "Connect via E2E Encrypted Relay",
+    "relayConnectDesc": "Establish an end-to-end encrypted WebCrypto tunnel (X25519 + PSK + AES-256-GCM) directly with your local Teamva host.",
+    "relayConnectAction": "Connect & Open Workbench",
+    "relayConnecting": "Authenticating…",
+    "relayMissingFields": "Please fill in relay URL, Tunnel ID, and passphrase"
   },
   "logs": {
     "title": "Logs",
@@ -582,6 +621,20 @@
   "audit": {
     "user": {
       "preferences_updated": "Updated user preferences"
+    },
+    "programming_tool": {
+      "executable_updated": "Updated coding tool executable path"
+    },
+    "relay": {
+      "updated": "Updated E2E relay settings"
+    },
+    "git": {
+      "committed": "Committed Git changes",
+      "worktree_merged": "Merged task worktree branch",
+      "pr_created": "Created pull request"
+    },
+    "checkpoint": {
+      "rolled_back": "Rolled back run checkpoint"
     }
   },
   "errors": {
@@ -670,10 +723,10 @@
     "disabled": "Disabled",
     "edit": "Edit",
     "deleteAgent": "Delete agent",
-    "deleteConfirm": "Delete agent \"{name}\"?",
+    "deleteConfirm": "Delete agent \"{{name}}\"?",
     "needComputerTitle": "Select computer",
-    "permissionProvider": "Decided by the coding tool",
-    "permissionModeHint": "Codex or OpenCode runs actions it already allows. A confirmation appears in the task only when the tool asks for one.",
+    "permissionProvider": "Follows global approval mode",
+    "permissionModeHint": "Codex, OpenCode, and Antigravity follow the global approval mode (Full access / Auto-accept edits / Supervised) from the top bar or Settings; actions needing review prompt inline in the task.",
     "softwareLockedHint": "Cannot be changed after creation; create a new Agent to switch software.",
     "unsaved": "Unsaved changes"
   },
@@ -709,6 +762,8 @@
     "supportedList": "Supported coding tools",
     "codexDesc": "OpenAI's local coding agent",
     "openCodeDesc": "Open-source local coding agent; runtime bundled",
+    "antigravityDesc": "Google DeepMind's local coding agent (Antigravity CLI)",
+    "piDesc": "Lightweight open-source terminal coding agent (Pi CLI)",
     "columns": {
       "tool": "Coding tool",
       "status": "Status / connection",
@@ -756,6 +811,20 @@
         "health": "Check OpenCode server health",
         "authentication": "Check provider connections",
         "models": "List available models"
+      },
+      "antigravity": {
+        "executable": "Find the Antigravity CLI executable",
+        "version": "Read the Antigravity version",
+        "server": "Check Antigravity ACP runtime",
+        "authentication": "Check Antigravity sign-in",
+        "models": "List available models"
+      },
+      "pi": {
+        "executable": "Find the Pi executable",
+        "version": "Read the Pi version",
+        "server": "Check Pi RPC runtime",
+        "authentication": "Check model provider credentials",
+        "models": "List available models"
       }
     },
     "runtimeTitle": "Programming tool runtimes",
@@ -775,6 +844,9 @@
     "executableUnavailable": "This runtime does not support custom executable paths."
   },
   "issues": {
+    "waitingApproval": "Waiting for approval",
+    "toolArgs": "Arguments",
+    "toolOutput": "Result",
     "draftAttachmentsLimit": "The image budget for session drafts is full. Remove unsent images from other sessions and try again.",
     "noPendingApprovals": "No pending approvals",
     "summaryMissing": "The Agent did not publish a public summary. Open the session to review its result.",
@@ -787,11 +859,11 @@
     "titleField": "Title",
     "editTitle": "Edit task title",
     "descriptionField": "Description",
-    "createWorktree": "Git worktree hint",
-    "worktreeDesc": "When parallel code changes are useful, ask the Agent to use a separate Git worktree and include its path in a comment.",
-    "worktreeHint": "Project has a Git code directory; worktree hint is available",
+    "createWorktree": "Use isolated Git branch (Worktree)",
+    "worktreeDesc": "Automatically checks out a dedicated Git worktree branch for this task so parallel tasks never collide; merge back or open a PR from Changes when done.",
+    "worktreeHint": "Git repository detected — isolated worktree branch available",
     "worktreeDisabledHint": "Bind at least one Git code directory to enable this",
-    "worktreeEnabled": "Git worktree hint enabled",
+    "worktreeEnabled": "Isolated Git branch",
     "count": "{{count}} tasks",
     "listLabel": "Task list",
     "noIssues": "No tasks yet",

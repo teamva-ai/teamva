@@ -1,8 +1,8 @@
 <script lang="ts">
   import { Button, Input, Select } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
-  import { GitFork, LoaderCircle, Maximize, Minus, Pencil, Plus } from "lucide-svelte";
-  import { onDestroy, tick } from "svelte";
+  import { GitFork, LoaderCircle, Maximize, Minus, Pencil, Plus, Search, Trash2 } from "lucide-svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { localeInfo, t } from "../lib/i18n.svelte";
   import { deepLinkTranslations } from "../locales/deepLink";
   import { api, idempotencyKey } from "../lib/api";
@@ -19,6 +19,7 @@
   import ConversationNodeCard from "../components/ConversationNodeCard.svelte";
   import { useConsole } from "./shared.svelte";
   import { location, setQueryParam } from "../lib/router.svelte";
+  import { toastSuccess } from "../lib/toast.svelte";
   import { observeWorkLocation } from "../lib/workNavigation";
   import { createConversationZoom } from "../lib/conversationZoom";
 
@@ -40,6 +41,12 @@
   let viewportEl = $state<HTMLDivElement>();
   let viewport = $state({ x: 80, y: 120, scale: 1 });
   let panning = $state<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
+  let spaceHeld = $state(false);
+  let nodeMenuOpen = $state(false);
+  let nodeMenuContainer = $state<HTMLDivElement>();
+  let nodeMenuTrigger = $state<HTMLButtonElement>();
+  let graphSearch = $state("");
+  let pendingDeleteGraph = $state<ConversationGraph | null>(null);
   let nodeDrag = $state<{ nodeId: string; startX: number; startY: number; originX: number; originY: number } | null>(null);
   let nodeOffsets = $state<Record<string, { x: number; y: number } | undefined>>({});
   let pendingDelete = $state<ConversationNode | null>(null);
@@ -58,6 +65,10 @@
     refetchInterval: 2_000
   }));
   const graphItems = $derived((graphs.data?.items ?? []).filter((item) => item.project_id === project?.id));
+  const filteredGraphs = $derived.by(() => {
+    const q = graphSearch.trim().toLowerCase();
+    return q ? graphItems.filter((item) => item.title.toLowerCase().includes(q)) : graphItems;
+  });
   const requestedGraphId = $derived(new URLSearchParams(location.search).get("graph"));
   // Never fetch/render the first graph while resolving an explicit deep link.
   const activeGraphId = $derived(graphs.isError ? "" : requestedGraphId !== null
@@ -73,6 +84,8 @@
       observedProjectId = projectId;
       editingGraphId = "";
       pendingDelete = null;
+      pendingDeleteGraph = null;
+      graphSearch = "";
     }
   });
 
@@ -217,7 +230,7 @@
       void queryClient.invalidateQueries({ queryKey: ["conversation-graphs"] });
       if (active && currentDetail?.graph.id === created.graph_id) {
         nodeOffsets = {};
-        resetView();
+        focusNode(created, 0.9);
       }
     }
   }));
@@ -265,6 +278,35 @@
     }
   }));
 
+  const deleteGraph = createMutation<void, Error, ConversationGraph>(() => ({
+    mutationFn: (graph) => api<void>(`/conversation-graphs/${encodeURIComponent(graph.id)}?expected_version=${graph.version}`, {
+      method: "DELETE"
+    }),
+    onSuccess: (_result, graph) => {
+      if (pendingDeleteGraph?.id === graph.id) pendingDeleteGraph = null;
+      const remaining = graphItems.filter((item) => item.id !== graph.id);
+      queryClient.setQueryData<Page<ConversationGraph>>(["conversation-graphs", graph.project_id], (current) => current ? {
+        ...current, items: current.items.filter((item) => item.id !== graph.id)
+      } : current);
+      queryClient.removeQueries({ queryKey: ["conversation-detail", graph.id] });
+      void queryClient.invalidateQueries({ queryKey: ["conversation-graphs", graph.project_id] });
+      if (activeGraphId === graph.id) {
+        if (remaining[0]) {
+          selectGraph(remaining[0].id);
+        } else {
+          setQueryParam("graph", null, true);
+          for (const name of ["node", "message"]) setQueryParam(name, null, true);
+        }
+      }
+      toastSuccess(t("common.delete"));
+    }
+  }));
+
+  const hasActiveGraphWork = $derived(
+    nodes.some((node) => node.status === "running") ||
+    (currentDetail?.goals ?? []).some((goal) => !["completed", "cancelled"].includes(goal.status))
+  );
+
   const error = $derived(graphs.error ?? detail.error ?? createGraph.error ?? forkNode.error ?? updateNode.error);
 
   async function stopRun(runId: string) {
@@ -282,6 +324,35 @@
     event.preventDefault();
     wheelZoom.wheel({ deltaY: event.deltaY, deltaMode: event.deltaMode, height: rect.height,
       x: event.clientX - rect.left, y: event.clientY - rect.top, ctrlKey: event.ctrlKey });
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+  }
+
+  function handleWindowKeyDown(event: KeyboardEvent) {
+    if (event.code === "Space" && !isEditableTarget(event.target)) {
+      spaceHeld = true;
+    }
+  }
+
+  function handleWindowKeyUp(event: KeyboardEvent) {
+    if (event.code === "Space") {
+      spaceHeld = false;
+    }
+  }
+
+  function startPanCapture(event: PointerEvent) {
+    if (window.matchMedia("(max-width: 767px)").matches) return;
+    const isMiddleMouse = event.button === 1;
+    const isSpaceDrag = spaceHeld && event.button === 0;
+    if (!isMiddleMouse && !isSpaceDrag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    wheelZoom.cancel();
+    panning = { startX: event.clientX, startY: event.clientY, originX: viewport.x, originY: viewport.y };
+    viewportEl?.setPointerCapture(event.pointerId);
   }
 
   function startPan(event: PointerEvent) {
@@ -378,6 +449,41 @@
     };
   }
 
+  function focusNode(node: ConversationNode, minScale = 0.9) {
+    wheelZoom.cancel();
+    const rect = viewportEl?.getBoundingClientRect();
+    const scale = Math.min(2, Math.max(viewport.scale, minScale));
+    const pos = nodePosition(node);
+    const nodeW = node.width || 380;
+    const nodeH = node.height || 560;
+    if (!rect) {
+      viewport = { x: 40 - pos.x * scale, y: 80 - pos.y * scale, scale };
+      return;
+    }
+    viewport = {
+      x: rect.width / 2 - (pos.x + nodeW / 2) * scale,
+      y: rect.height / 2 - (pos.y + nodeH / 2) * scale,
+      scale
+    };
+  }
+
+  function countDescendantNodes(nodeId: string): number {
+    let count = 0;
+    const queue = [nodeId];
+    const visited = new Set<string>([nodeId]);
+    while (queue.length) {
+      const currentId = queue.shift()!;
+      for (const candidate of nodes) {
+        if (candidate.parent_id === currentId && !visited.has(candidate.id)) {
+          visited.add(candidate.id);
+          count += 1;
+          queue.push(candidate.id);
+        }
+      }
+    }
+    return count;
+  }
+
   function resetView() {
     wheelZoom.cancel();
     const rect = viewportEl?.getBoundingClientRect();
@@ -398,8 +504,12 @@
     void activeGraphId;
     wheelZoom.cancel();
     editingGraphId = "";
+    nodeMenuOpen = false;
     createRoot.reset();
-    selectedNodeId = new URLSearchParams(location.search).get("node")??"";
+    createGraph.reset();
+    forkNode.reset();
+    updateNode.reset();
+    selectedNodeId = new URLSearchParams(untrack(() => location.search)).get("node") ?? "";
     nodeOffsets = {};
     viewport = { x: 40, y: 80, scale: 1 };
   });
@@ -447,7 +557,33 @@
     element?.addEventListener("wheel", handleWheel, { passive: false });
     return () => element?.removeEventListener("wheel", handleWheel);
   });
+
+  // Dismiss the canvas node outline menu on outside click or Escape.
+  $effect(() => {
+    if (!nodeMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (nodeMenuContainer && event.target instanceof Node && !nodeMenuContainer.contains(event.target)) {
+        nodeMenuOpen = false;
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        nodeMenuOpen = false;
+        nodeMenuTrigger?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  });
 </script>
+
+<svelte:window onkeydown={handleWindowKeyDown} onkeyup={handleWindowKeyUp} onblur={() => (spaceHeld = false)} />
 
 <RequireProject>
   <section class="flex h-full min-h-0 flex-col">
@@ -479,10 +615,25 @@
             <Plus size={14} aria-hidden="true" />
           </Button>
         </header>
+        {#if graphItems.length > 4}
+          <div class="border-b border-border p-2">
+            <label class="relative block">
+              <span class="sr-only">{t("issues.sessionSearch")}</span>
+              <Search size={12} class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
+              <Input
+                controlSize="sm"
+                type="search"
+                class="!pl-7 !text-xs"
+                bind:value={graphSearch}
+                placeholder={t("issues.sessionSearch")}
+              />
+            </label>
+          </div>
+        {/if}
         <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
-          {#each graphItems as graph (graph.id)}
+          {#each filteredGraphs as graph (graph.id)}
             <button
-              class="grid w-full cursor-pointer gap-0.5 rounded-sm border-0 px-2.5 py-2 text-left text-xs {activeGraphId === graph.id ? 'bg-surface font-semibold shadow-sm' : 'bg-transparent text-secondary hover:bg-surface-hover'}"
+              class="grid w-full cursor-pointer gap-0.5 rounded-sm border-0 px-2.5 py-2 text-left text-xs {activeGraphId === graph.id ? 'bg-surface font-semibold shadow-[inset_3px_0_var(--color-accent)]' : 'bg-transparent text-secondary hover:bg-surface-hover'}"
               type="button"
               aria-current={activeGraphId === graph.id ? "page" : undefined}
               onclick={() => selectGraph(graph.id)}
@@ -493,6 +644,8 @@
           {/each}
           {#if !graphItems.length}
             <p class="px-2.5 py-3 text-2xs leading-relaxed text-muted">{t("conversations.empty")}</p>
+          {:else if !filteredGraphs.length}
+            <p class="px-2.5 py-3 text-2xs leading-relaxed text-muted">{t("search.noResults")}</p>
           {/if}
         </div>
       </aside>
@@ -515,13 +668,28 @@
           </div>
         {:else}
           <div class="flex h-full min-h-0 flex-col">
-          <header class="z-20 flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-1.5 pr-48 max-md:pr-4">
+          <header class="z-20 flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-1.5">
             {#if editingGraphId === currentDetail.graph.id}
               <form class="flex min-w-0 flex-1 flex-wrap items-center gap-2" onsubmit={(event) => {
                 event.preventDefault();
                 if (currentGraph && graphTitleDraft.trim() && !renameGraph.isPending) renameGraph.mutate({ graph: currentGraph, title: graphTitleDraft.trim() });
               }}>
-                <Input class="min-w-0 flex-1" controlSize="sm" bind:value={graphTitleDraft} maxlength={200} required aria-label={t("conversations.graphTitle")} disabled={renameGraph.isPending} />
+                <Input
+                  class="min-w-0 flex-1"
+                  controlSize="sm"
+                  bind:value={graphTitleDraft}
+                  maxlength={200}
+                  required
+                  aria-label={t("conversations.graphTitle")}
+                  disabled={renameGraph.isPending}
+                  onkeydown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      editingGraphId = "";
+                    }
+                  }}
+                />
                 <Button controlSize="sm" type="submit" disabled={!graphTitleDraft.trim() || renameGraph.isPending}>{t("common.save")}</Button>
                 <Button controlSize="sm" type="button" disabled={renameGraph.isPending} onclick={() => editingGraphId = ""}>{t("common.cancel")}</Button>
                 {#if renameGraph.error}<ErrorNotice error={renameGraph.error} />{/if}
@@ -531,9 +699,66 @@
               <Button type="button" icon controlSize="sm" variant="ghost" aria-label={`${t("common.edit")} · ${t("conversations.graphTitle")}`} onclick={() => {
                 renameGraph.reset(); graphTitleDraft = currentGraph?.title ?? ""; editingGraphId = activeGraphId;
               }}><Pencil size={12} /></Button>
+              {#if currentGraph}
+                <Button
+                  type="button"
+                  icon
+                  controlSize="sm"
+                  variant="ghost"
+                  class="ml-auto text-muted hover:text-danger"
+                  aria-label={`${t("common.delete")} · ${t("conversations.graphTitle")}`}
+                  title={t("common.delete")}
+                  disabled={deleteGraph.isPending || hasActiveGraphWork}
+                  onclick={() => {
+                    deleteGraph.reset();
+                    pendingDeleteGraph = currentGraph;
+                  }}
+                ><Trash2 size={13} /></Button>
+              {/if}
             {/if}
           </header>
-          <div class="pointer-events-none absolute right-4 top-2 z-20 flex items-center gap-1 rounded-md border border-border bg-surface p-1 shadow-sm max-md:hidden">
+
+          <div class="relative flex min-h-0 flex-1 flex-col">
+          <div class="pointer-events-none absolute right-4 top-3 z-20 flex items-center gap-1 rounded-md border border-border bg-surface p-1 shadow-sm max-md:hidden">
+            {#if nodes.length > 0}
+              <div bind:this={nodeMenuContainer} class="pointer-events-auto relative">
+                <button
+                  bind:this={nodeMenuTrigger}
+                  class="inline-flex h-7 cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent px-2 text-2xs font-medium text-secondary hover:bg-surface-hover hover:text-text"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={nodeMenuOpen}
+                  title={t("conversations.rootNodes")}
+                  onclick={() => (nodeMenuOpen = !nodeMenuOpen)}
+                >
+                  <GitFork size={12} />
+                  <span class="tabular-nums">{nodes.length}</span>
+                </button>
+                {#if nodeMenuOpen}
+                  <div
+                    role="menu"
+                    aria-label={t("conversations.rootNodes")}
+                    class="absolute right-0 top-full mt-1.5 max-h-64 w-56 overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-raised"
+                  >
+                    {#each nodes as item (item.id)}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="flex w-full cursor-pointer items-center gap-2 rounded-sm border-0 px-2.5 py-1.5 text-left text-xs {selectedNodeId === item.id ? 'bg-accent-subtle font-medium text-accent' : 'bg-transparent text-text hover:bg-surface-hover'}"
+                        onclick={() => {
+                          selectedNodeId = item.id;
+                          nodeMenuOpen = false;
+                          focusNode(item, 0.9);
+                        }}
+                      >
+                        <span class="size-1.5 shrink-0 rounded-full {item.status === 'running' ? 'bg-accent' : item.status === 'failed' ? 'bg-danger' : 'bg-border-strong'}"></span>
+                        <span class="min-w-0 flex-1 truncate">{item.title || t("conversations.untitledNode")}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
             <button class="pointer-events-auto grid size-7 cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-secondary hover:bg-surface-hover" type="button" title={t("conversations.zoomOut")} aria-label={t("conversations.zoomOut")} onclick={() => zoomBy(1 / 1.2)}><Minus size={13} /></button>
             <span class="w-12 text-center text-2xs tabular-nums text-muted">{Math.round(viewport.scale * 100)}%</span>
             <button class="pointer-events-auto grid size-7 cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-secondary hover:bg-surface-hover" type="button" title={t("conversations.zoomIn")} aria-label={t("conversations.zoomIn")} onclick={() => zoomBy(1.2)}><Plus size={13} /></button>
@@ -544,16 +769,32 @@
           <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
           <div
             bind:this={viewportEl}
-            class="min-h-0 w-full flex-1 touch-none cursor-grab overflow-hidden outline-offset-[-2px] max-md:touch-auto max-md:cursor-auto max-md:overflow-y-auto {panning ? 'cursor-grabbing' : ''}"
+            class="min-h-0 w-full flex-1 touch-none cursor-grab overflow-hidden outline-offset-[-2px] max-md:touch-auto max-md:cursor-auto max-md:overflow-y-auto {panning || spaceHeld ? 'cursor-grabbing' : ''}"
             role="application"
             tabindex="0"
             aria-label={t("conversations.canvas")}
+            onpointerdowncapture={startPanCapture}
             onpointerdown={startPan}
             onpointermove={movePan}
             onpointerup={endPan}
             onpointercancel={endPan}
             onkeydown={(event) => {
               if (event.target !== viewportEl) return;
+              if (event.key === "+" || event.key === "=") {
+                event.preventDefault();
+                zoomBy(1.2);
+                return;
+              }
+              if (event.key === "-" || event.key === "_") {
+                event.preventDefault();
+                zoomBy(1 / 1.2);
+                return;
+              }
+              if (event.key === "0") {
+                event.preventDefault();
+                resetView();
+                return;
+              }
               const directions: Record<string, number[]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
               const delta = directions[event.key];
               if (delta) { event.preventDefault(); wheelZoom.cancel(); viewport = { ...viewport, x: viewport.x + delta[0], y: viewport.y + delta[1] }; }
@@ -623,6 +864,7 @@
             </div>
           </div>
           </div>
+          </div>
         {/if}
       </div>
     </div>
@@ -630,15 +872,31 @@
 
   </section>
   {#if pendingDelete}
+    {@const pendingTitle = pendingDelete.title || t("conversations.untitledNode")}
+    {@const childBranches = countDescendantNodes(pendingDelete.id)}
     <ConfirmDialog
       title={t("conversations.deleteNode")}
-      description={t("conversations.deleteConfirm")}
+      description={childBranches > 0
+        ? `${pendingTitle} (${t("conversations.graphMeta", { count: childBranches })}) — ${t("conversations.deleteConfirm")}`
+        : `${pendingTitle} — ${t("conversations.deleteConfirm")}`}
       confirmLabel={t("common.delete")}
       danger={true}
       busy={deleteNode.isPending}
       error={deleteNode.error}
       onConfirm={() => { if (pendingDelete) deleteNode.mutate(pendingDelete); }}
       onCancel={() => (pendingDelete = null)}
+    />
+  {/if}
+  {#if pendingDeleteGraph}
+    <ConfirmDialog
+      title={`${t("common.delete")} · ${pendingDeleteGraph.title}`}
+      description={t("common.confirmDelete")}
+      confirmLabel={t("common.delete")}
+      danger={true}
+      busy={deleteGraph.isPending}
+      error={deleteGraph.error}
+      onConfirm={() => { if (pendingDeleteGraph) deleteGraph.mutate(pendingDeleteGraph); }}
+      onCancel={() => (pendingDeleteGraph = null)}
     />
   {/if}
 </RequireProject>

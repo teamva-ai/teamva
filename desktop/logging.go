@@ -16,9 +16,9 @@ const (
 )
 
 var (
-	jsonSecretPattern   = regexp.MustCompile(`(?i)("(?:nonce|token|authorization|cookie|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*"`)
-	headerSecretPattern = regexp.MustCompile(`(?im)(\b(?:Authorization|Proxy-Authorization|Cookie|Set-Cookie)\s*:\s*)[^\r\n]*`)
-	keySecretPattern    = regexp.MustCompile(`(?i)\b(nonce|token|authorization|cookie|password|secret)(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Basic|Bearer)\s+[^\s&,;]+|[^\s&,;]+)`)
+	jsonSecretPattern   = regexp.MustCompile(`(?i)("[a-z0-9_.-]*(?:nonce|token|authorization|cookie|password|passphrase|secret|api[_-]?key|x-teamva-relay-internal)[a-z0-9_.-]*"\s*:\s*)"(?:\\.|[^"\\])*"`)
+	headerSecretPattern = regexp.MustCompile(`(?im)(\b(?:Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-API-Key|Api-Key|X-Teamva-Relay-Internal)\s*:\s*)[^\r\n]*`)
+	keySecretPattern    = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:nonce|token|authorization|cookie|password|passphrase|secret|api[_-]?key|x-teamva-relay-internal)[a-z0-9_.-]*)(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Basic|Bearer)\s+[^\s&,;]+|[^\s&,;]+)`)
 	bearerPattern       = regexp.MustCompile(`(?i)\bBearer\s+[^\s,;]+`)
 )
 
@@ -92,8 +92,18 @@ func (w *rotatingWriter) Write(data []byte) (int, error) {
 	if w.closed {
 		return 0, os.ErrClosed
 	}
+	if w.file == nil {
+		if err := w.open(); err != nil {
+			return 0, err
+		}
+	}
 	if w.size > 0 && w.size+int64(len(redacted)) > w.maxBytes {
 		if err := w.rotate(); err != nil {
+			return 0, err
+		}
+	}
+	if w.file == nil {
+		if err := w.open(); err != nil {
 			return 0, err
 		}
 	}
@@ -114,7 +124,12 @@ func (w *rotatingWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	return w.file.Close()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
 }
 
 func (w *rotatingWriter) open() error {
@@ -137,8 +152,12 @@ func (w *rotatingWriter) open() error {
 }
 
 func (w *rotatingWriter) rotate() error {
-	if err := w.file.Close(); err != nil {
-		return fmt.Errorf("close desktop log for rotation: %w", err)
+	if w.file != nil {
+		err := w.file.Close()
+		w.file = nil
+		if err != nil {
+			return fmt.Errorf("close desktop log for rotation: %w", err)
+		}
 	}
 	reopened := false
 	defer func() {

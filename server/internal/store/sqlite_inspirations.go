@@ -86,6 +86,21 @@ func (s *SQLite) CreateInspiration(ctx context.Context, userID, key string, n do
 	_, err = tx.ExecContext(ctx, `INSERT INTO inspirations(id,user_id,project_id,title,markdown,create_key,create_fingerprint,created_at,updated_at)
 SELECT ?,?,NULLIF(?,''),?,?,?,?,?,? WHERE ?='' OR EXISTS(SELECT 1 FROM projects p JOIN computers c ON c.id=p.computer_id WHERE p.id=? AND c.user_id=? AND p.deleted_at IS NULL AND c.deleted_at IS NULL)`, id, userID, n.ProjectID, n.Title, n.Markdown, key, fingerprint, stamp, stamp, n.ProjectID, n.ProjectID, userID)
 	if err != nil {
+		if isSQLiteUnique(err) {
+			_ = tx.Rollback()
+			var existingID, priorFingerprint string
+			var deletedAt sql.NullString
+			lookupErr := s.db.QueryRowContext(ctx, `SELECT id,create_fingerprint,deleted_at FROM inspirations WHERE user_id=? AND create_key=?`, userID, key).Scan(&existingID, &priorFingerprint, &deletedAt)
+			if lookupErr == nil {
+				if priorFingerprint != fingerprint {
+					return n, domain.Conflict("idempotency_conflict", "幂等标识已用于不同灵感", nil)
+				}
+				if deletedAt.Valid {
+					return n, domain.NotFound("灵感", existingID)
+				}
+				return scanInspiration(s.db.QueryRowContext(ctx, `SELECT `+inspirationColumns+` FROM inspirations WHERE id=?`, existingID))
+			}
+		}
 		return n, err
 	}
 	n, err = scanInspiration(tx.QueryRowContext(ctx, `SELECT `+inspirationColumns+` FROM inspirations WHERE id=?`, id))
@@ -170,7 +185,14 @@ func (s *SQLite) UpdateInspiration(ctx context.Context, userID, id string, versi
 		return n, err
 	}
 	if affected, _ := result.RowsAffected(); affected != 1 {
-		return n, versionConflict(n.Version)
+		current, lookupErr := scanInspiration(tx.QueryRowContext(ctx, `SELECT `+inspirationColumns+` FROM inspirations WHERE id=? AND user_id=? AND deleted_at IS NULL`, id, userID))
+		if errors.Is(lookupErr, sql.ErrNoRows) {
+			return n, domain.NotFound("灵感", id)
+		}
+		if lookupErr != nil {
+			return n, lookupErr
+		}
+		return n, versionConflict(current.Version)
 	}
 	n, err = scanInspiration(tx.QueryRowContext(ctx, `SELECT `+inspirationColumns+` FROM inspirations WHERE id=?`, id))
 	if err != nil {

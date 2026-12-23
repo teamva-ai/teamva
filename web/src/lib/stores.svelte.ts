@@ -83,7 +83,8 @@ export const preferences = $state<{
   theme: ThemePreference;
   appearance: AppearancePreferences;
   allowWrite: boolean;
-}>({ locale: "", theme: "system", appearance: normalizeAppearance(), allowWrite: false });
+  approvalMode: "full_access" | "auto_edits" | "supervised";
+}>({ locale: "", theme: "system", appearance: normalizeAppearance(), allowWrite: false, approvalMode: "full_access" });
 
 export function setLocale(locale: string) {
   preferences.locale = locale;
@@ -106,4 +107,5 @@ export function hydratePreferences(value: UserPreferences, effectiveLocale = val
   preferences.theme = value.theme;
   preferences.appearance = normalizeAppearance(value.appearance);
   preferences.allowWrite = value.allow_write;
+  preferences.approvalMode = value.approval_mode ?? "full_access";
 }

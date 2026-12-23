@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hasOpenModal } from "../ui/Modal.svelte";
 import ModalTestHost from "./ModalTestHost.svelte";
 
 afterEach(cleanup);
@@ -100,8 +101,35 @@ describe("Modal accessibility and Escape lifecycle", () => {
       view.unmount();
       expect(document.querySelector(".am-modal-backdrop")).toBeNull();
       expect(background).not.toHaveAttribute("inert");
+      expect(hasOpenModal()).toBe(false);
     } finally {
       background.remove();
     }
+  });
+
+  it("merges caller class, ignores disabled initialFocus, tracks hasOpenModal, and falls back to parent modal when opener disconnects", async () => {
+    render(ModalTestHost);
+    expect(hasOpenModal()).toBe(false);
+    await fireEvent.click(screen.getByTestId("disabled-initial-focus"));
+    expect(hasOpenModal()).toBe(true);
+
+    const outer = screen.getByRole("dialog", { name: "Choose repository" });
+    expect(outer).toHaveClass("am-modal");
+    expect(outer).toHaveClass("custom-modal-test");
+    await waitFor(() => expect(screen.getByLabelText("Repository")).toHaveFocus());
+
+    const nestedOpener = screen.getByTestId("nested-modal-opener");
+    nestedOpener.focus();
+    await fireEvent.click(nestedOpener);
+    await waitFor(() => expect(screen.getByLabelText("Nested choice")).toHaveFocus());
+
+    // Disconnect the opener while the nested modal is open; closing the nested
+    // modal must move focus into the remaining outer modal instead of body.
+    nestedOpener.remove();
+    const nestedEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.dispatchEvent(nestedEscape);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Nested confirmation" })).not.toBeInTheDocument());
+    expect(hasOpenModal()).toBe(true);
+    expect(outer.contains(document.activeElement)).toBe(true);
   });
 });

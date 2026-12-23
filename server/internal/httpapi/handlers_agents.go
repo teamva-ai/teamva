@@ -269,6 +269,10 @@ func (a *API) uninstallComputerSkillPackage(c *gin.Context) {
 }
 
 func (a *API) openComputerSkillPackage(c *gin.Context) {
+	if isMarkedRemoteAccess(c.Request) || (a.externalAccess && IsRemoteAccess(c.Request)) {
+		respondError(c, domain.Forbidden("local_access_required", "只能在本机打开本地 Skill 目录"))
+		return
+	}
 	userID := authenticatedUser(c).ID
 	computerID := c.Param("computer_id")
 	installations, err := a.store.ListComputerSkillPackages(c.Request.Context(), userID, computerID)

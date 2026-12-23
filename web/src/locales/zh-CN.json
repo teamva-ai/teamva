@@ -17,7 +17,9 @@
     "darkMode": "深色模式",
     "lightMode": "浅色模式",
     "confirmDelete": "确定删除？此操作不可恢复。",
-    "unsavedChanges": "有未保存的修改，确定离开？"
+    "unsavedChanges": "有未保存的修改，确定离开？",
+    "error": "操作失败",
+    "empty": "暂无内容"
   },
   "status": {
     "idle": "空闲",
@@ -151,7 +153,8 @@
     "recentActivity": "最近更新",
     "title": "概览",
     "noProjectNote": "暂无项目备注",
-    "newIssue": "新建任务"
+    "newIssue": "新建任务",
+    "openTasks": "待处理任务"
   },
   "resources": {
     "notFound": "此项目中找不到该资源",
@@ -167,6 +170,8 @@
     "path": "路径",
     "status": "状态",
     "updatedAt": "更新时间",
+    "browse": "浏览",
+    "operations": "操作",
     "open": "打开",
     "openWith": "打开代码目录",
     "openCodeDirectory": "用本机应用打开代码目录",
@@ -558,7 +563,41 @@
     "computerUseInstalled": "已安装 open-computer-use {{version}}",
     "computerUseInstallHint": "未安装时可在上方点击安装；安装后由 open-computer-use 自行请求辅助功能与录屏授权。",
     "computerUseInstalling": "安装中…",
-    "computerUseNotInstalled": "未安装 open-computer-use"
+    "computerUseNotInstalled": "未安装 open-computer-use",
+    "approvalMode": "命令与工具审批",
+    "approvalModeHint": "控制 Agent 执行命令、编辑文件或调用外部工具时是否需要确认",
+    "approvalFullAccess": "全自动放行（默认）",
+    "approvalAutoEdits": "自动允许编辑，命令需审批",
+    "approvalSupervised": "人工审批（编辑与命令均需确认）",
+    "relayTab": "E2E 中继",
+    "relayTitle": "端到端加密中继（公网访问）",
+    "relayDesc": "通过自托管的 Rust 盲中继（relay/）暴露本机 Teamva。端到端加密（X25519 + PSK + AES-256-GCM）仅在客户端与本机之间解密。",
+    "relayStatusLabel": "状态：",
+    "relayStatusConnected": "已连接",
+    "relayStatusReconnecting": "重连中…",
+    "relayStatusDisabled": "已关闭",
+    "relayEnableToggle": "启用端到端加密中继",
+    "relayUrl": "公网中继地址",
+    "relayUrlHint": "支持 wss://、ws://、https:// 或 http://",
+    "relayTunnelId": "隧道 ID",
+    "relayTunnelIdHint": "4–64 位字符：字母、数字、- 或 _",
+    "relayHostToken": "主机注册令牌（可选）",
+    "relayHostTokenHint": "仅在中继使用 --token 启动时需要；留空则保留原值",
+    "relayPassphrase": "端到端配对口令",
+    "relayPassphraseHint": "至少 8 位字符；仅以 0600 权限存于本机，绝不发送给中继",
+    "relayKeepSecret": "已配置；留空以保留",
+    "relaySave": "保存中继设置",
+    "relaySavedEnabled": "已保存并启动端到端加密中继隧道",
+    "relaySavedDisabled": "已关闭端到端加密中继",
+    "relayClientCmdTitle": "原生本地代理命令（免疫恶意 CA 中间人攻击）",
+    "relayBrowserUrlTitle": "浏览器直连地址（需要中继启用 --web-dir）",
+    "relayCopy": "复制",
+    "relayCopied": "已复制",
+    "relayConnectTitle": "通过端到端加密中继连接",
+    "relayConnectDesc": "与本机 Teamva 建立基于 WebCrypto（X25519 + PSK + AES-256-GCM）的端到端加密隧道。",
+    "relayConnectAction": "连接并打开工作台",
+    "relayConnecting": "正在认证…",
+    "relayMissingFields": "请填写中继地址、隧道 ID 和配对口令"
   },
   "logs": {
     "title": "日志",
@@ -582,6 +621,20 @@
   "audit": {
     "user": {
       "preferences_updated": "更新用户偏好"
+    },
+    "programming_tool": {
+      "executable_updated": "更新编程工具可执行文件路径"
+    },
+    "relay": {
+      "updated": "更新端到端加密中继设置"
+    },
+    "git": {
+      "committed": "提交 Git 变更",
+      "worktree_merged": "合并任务隔离分支",
+      "pr_created": "创建 Pull Request"
+    },
+    "checkpoint": {
+      "rolled_back": "回滚运行检查点"
     }
   },
   "errors": {
@@ -670,10 +723,10 @@
     "disabled": "停用",
     "edit": "编辑",
     "deleteAgent": "删除 Agent",
-    "deleteConfirm": "确定删除 Agent「{name}」？",
+    "deleteConfirm": "确定删除 Agent「{{name}}」？",
     "needComputerTitle": "选择电脑",
-    "permissionProvider": "由编程工具决定",
-    "permissionModeHint": "Codex 或 OpenCode 会直接执行它们允许的操作；只有工具主动询问时，任务里才会出现确认按钮。",
+    "permissionProvider": "遵循全局审批策略",
+    "permissionModeHint": "Codex、OpenCode 与 Antigravity 均遵循顶栏及设置中的审批档位（全自动 / 自动编辑 / 人工审批）；需要确认的操作会在任务会话中弹出审批卡片。",
     "softwareLockedHint": "创建后不可更改；如需更换软件请新建 Agent。",
     "unsaved": "有未保存改动"
   },
@@ -709,6 +762,8 @@
     "supportedList": "支持的编程工具",
     "codexDesc": "OpenAI 的本机编程 Agent",
     "openCodeDesc": "内置运行时的开源本机编程 Agent",
+    "antigravityDesc": "Google DeepMind 的本机编程 Agent（Antigravity CLI）",
+    "piDesc": "轻量开源终端编程 Agent（Pi CLI）",
     "columns": {
       "tool": "编程工具",
       "status": "状态 / 连接",
@@ -756,6 +811,20 @@
         "health": "检查 OpenCode 服务健康状态",
         "authentication": "检查 Provider 连接",
         "models": "读取可用模型"
+      },
+      "antigravity": {
+        "executable": "查找 Antigravity CLI 可执行文件",
+        "version": "读取 Antigravity 版本",
+        "server": "检查 Antigravity ACP 服务",
+        "authentication": "检查 Antigravity 登录状态",
+        "models": "读取可用模型"
+      },
+      "pi": {
+        "executable": "查找 Pi 可执行文件",
+        "version": "读取 Pi 版本",
+        "server": "检查 Pi RPC 运行环境",
+        "authentication": "检查模型供应商凭据",
+        "models": "读取可用模型"
       }
     },
     "runtimeTitle": "编程工具运行时",
@@ -775,6 +844,9 @@
     "executableUnavailable": "当前运行时不支持自定义可执行文件路径。"
   },
   "issues": {
+    "waitingApproval": "等待审批",
+    "toolArgs": "参数",
+    "toolOutput": "返回",
     "draftAttachmentsLimit": "会话草稿图片的内存预算已用尽，请先移除其他会话的未发送图片再重试。",
     "noPendingApprovals": "暂无待审批操作",
     "summaryMissing": "Agent 未发布公共总结，请打开会话查看运行结果。",
@@ -787,11 +859,11 @@
     "titleField": "标题",
     "editTitle": "编辑任务标题",
     "descriptionField": "描述",
-    "createWorktree": "创建 Git Worktree 提示",
-    "worktreeDesc": "需要并行修改代码时，让 Agent 使用独立的 Git Worktree，并在评论里说明路径。",
-    "worktreeHint": "项目已绑定 Git 仓库，可开启 Worktree 提示",
+    "createWorktree": "使用独立 Git 隔离分支（Worktree）",
+    "worktreeDesc": "系统自动为本任务切出独立的 Git Worktree 分支目录，多任务并行修改代码互不干扰，完成后可在变更面板一键合并或创建 PR。",
+    "worktreeHint": "项目已绑定 Git 仓库，可为本任务启用独立隔离分支",
     "worktreeDisabledHint": "需要项目绑定至少一个 Git 代码目录才能开启",
-    "worktreeEnabled": "已开启 Git Worktree 提示",
+    "worktreeEnabled": "已启用 Git 隔离分支",
     "count": "{{count}} 个任务",
     "listLabel": "任务列表",
     "noIssues": "还没有任务",

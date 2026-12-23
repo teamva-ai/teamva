@@ -37,6 +37,9 @@ type RunRequest struct {
 	// DisableTools forbids ALL native/custom tools, including read-only tools.
 	// It is a host capability boundary, not an instruction the model may relax.
 	DisableTools bool `json:"disable_tools,omitempty"`
+	// ApprovalMode controls native provider permission prompts:
+	// "full_access" (default), "auto_edits", or "supervised".
+	ApprovalMode string `json:"approval_mode,omitempty"`
 	// Host-created IPC directory, not a user/project writable repository.
 	ToolRequestDir string `json:"-"`
 	// Per-run MCP endpoint. When set, the provider should use it instead of

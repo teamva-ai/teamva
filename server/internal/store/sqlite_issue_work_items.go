@@ -25,6 +25,7 @@ type sqliteIssueWorkBatch struct {
 	IssueID   string                 `json:"issue_id"`
 	CommentID string                 `json:"comment_id"`
 	Cancelled bool                   `json:"cancelled,omitempty"`
+	Settled   bool                   `json:"settled,omitempty"`
 	Items     []domain.IssueWorkItem `json:"items"`
 }
 
@@ -76,7 +77,7 @@ func saveSQLiteIssueWorkBatchTx(ctx context.Context, tx *sql.Tx, batch sqliteIss
 		return err
 	}
 	pendingKey := issueWorkPendingPrefix + batch.IssueID + ":" + batch.CommentID
-	if !batch.Cancelled && slices.ContainsFunc(batch.Items, func(item domain.IssueWorkItem) bool { return item.MentionID == "" }) {
+	if !batch.Cancelled && !batch.Settled && slices.ContainsFunc(batch.Items, func(item domain.IssueWorkItem) bool { return item.MentionID == "" }) {
 		_, err = tx.ExecContext(ctx, `INSERT INTO app_metadata(key,value) VALUES(?,'{}') ON CONFLICT(key) DO NOTHING`, pendingKey)
 	} else {
 		_, err = tx.ExecContext(ctx, `DELETE FROM app_metadata WHERE key=?`, pendingKey)
@@ -89,7 +90,7 @@ func checkSQLiteIssueWorkIndex(ctx context.Context, db *sql.DB) error {
 	var invalid bool
 	err := db.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM app_metadata batch WHERE batch.key GLOB 'issue_work:v1:*'
-		AND (COALESCE(json_extract(batch.value,'$.cancelled'),0)=0 AND EXISTS(
+		AND (COALESCE(json_extract(batch.value,'$.cancelled'),0)=0 AND COALESCE(json_extract(batch.value,'$.settled'),0)=0 AND EXISTS(
 			SELECT 1 FROM json_each(batch.value,'$.items') item WHERE COALESCE(json_extract(item.value,'$.mention_id'),'')=''))
 		!= EXISTS(SELECT 1 FROM app_metadata pending WHERE pending.key='issue_work_pending:v1:'||substr(batch.key,?))
 	) OR EXISTS(
@@ -193,9 +194,10 @@ func (s *SQLite) CreateIssueWorkComment(ctx context.Context, userID string, inpu
 		return domain.IssueComment{}, domain.Invalid("工作分工评论或幂等键无效")
 	}
 	raw, err := json.Marshal(struct {
-		Body  string
-		Items []nodeprotocol.WorkPlanItem
-	}{input.Body, items})
+		Body     string
+		Items    []nodeprotocol.WorkPlanItem
+		PlanMode bool `json:"plan_mode,omitempty"`
+	}{input.Body, items, input.PlanMode})
 	if err != nil {
 		return domain.IssueComment{}, err
 	}
@@ -347,7 +349,8 @@ func projectSQLiteIssueWorkItems(ctx context.Context, q sqliteQueryer, batch sql
 			if items[dep].Status != domain.RunSucceeded || items[dep].ResultCommentID == "" {
 				item.BlockedBy = append(item.BlockedBy, key)
 				item.Status = "waiting_dependencies"
-				if domain.IsRunTerminal(items[dep].Status) || items[dep].Status == domain.RunCancelling || items[dep].Status == "blocked" {
+				if domain.IsRunTerminal(items[dep].Status) ||
+					items[dep].Status == "blocked" || items[dep].Status == "waiting_result" || items[dep].Status == "cancelled" {
 					blocked = true
 				}
 			}
@@ -446,36 +449,93 @@ func (s *SQLite) AdvanceIssueWorkItems(ctx context.Context, _ time.Time) (int, e
 	return advanced, errors.Join(failures...)
 }
 
+func sqliteIssueWorkBatchState(items []domain.IssueWorkItem) (hasReady bool, allRemainingBlocked bool) {
+	unactivated := 0
+	permanentlyBlocked := 0
+	for _, item := range items {
+		if item.MentionID != "" {
+			continue
+		}
+		unactivated++
+		if item.Status == "ready" {
+			hasReady = true
+		} else if item.Status == "blocked" || item.Status == "cancelled" {
+			permanentlyBlocked++
+		}
+	}
+	return hasReady, unactivated == 0 || permanentlyBlocked == unactivated
+}
+
+func isSQLiteWorkBatchLive(ctx context.Context, q sqliteQueryer, batch sqliteIssueWorkBatch) (bool, error) {
+	var live int
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM issue_comments comment
+		JOIN issues issue ON issue.id=comment.issue_id JOIN projects project ON project.id=issue.project_id
+		JOIN computers computer ON computer.id=project.computer_id JOIN users owner ON owner.id=computer.user_id
+		WHERE comment.id=? AND issue.id=? AND comment.deleted_at IS NULL AND issue.deleted_at IS NULL
+		AND issue.status='open' AND project.deleted_at IS NULL AND computer.deleted_at IS NULL AND owner.deleted_at IS NULL
+		AND NOT EXISTS(SELECT 1 FROM issue_agent_instances WHERE issue_id=issue.id AND status='paused' AND deleted_at IS NULL)`, batch.CommentID, batch.IssueID).Scan(&live)
+	return live > 0, err
+}
+
 func (s *SQLite) advanceSQLiteIssueWorkBatch(ctx context.Context, key string) (int, error) {
 	parts := strings.SplitN(strings.TrimPrefix(key, issueWorkPrefix), ":", 2)
 	if len(parts) != 2 {
 		return 0, domain.Invalid("工作分工元数据键无效")
 	}
+	// Perform a read-only check first so idle dispatcher ticks do zero WAL writes.
+	readTx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	batch, exists, err := readSQLiteIssueWorkBatch(ctx, readTx, parts[0], parts[1])
+	if err != nil {
+		_ = readTx.Rollback()
+		return 0, err
+	}
+	if !exists {
+		_ = readTx.Rollback()
+		return 0, domain.Invalid("工作分工元数据缺失，拒绝执行")
+	}
+	if batch.Cancelled || batch.Settled {
+		_ = readTx.Rollback()
+		return 0, nil
+	}
+	live, err := isSQLiteWorkBatchLive(ctx, readTx, batch)
+	if err != nil || !live {
+		_ = readTx.Rollback()
+		return 0, err
+	}
+	previewItems, err := projectSQLiteIssueWorkItems(ctx, readTx, batch)
+	_ = readTx.Rollback()
+	if err != nil {
+		return 0, err
+	}
+	hasReady, allBlocked := sqliteIssueWorkBatchState(previewItems)
+	if !hasReady && !allBlocked {
+		return 0, nil
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	// First statement takes the SQLite writer lock across independent handles.
 	if _, err := tx.ExecContext(ctx, `UPDATE app_metadata SET updated_at=updated_at WHERE key=?`, key); err != nil {
 		return 0, err
 	}
-	batch, exists, err := readSQLiteIssueWorkBatch(ctx, tx, parts[0], parts[1])
+	batch, exists, err = readSQLiteIssueWorkBatch(ctx, tx, parts[0], parts[1])
 	if err != nil {
 		return 0, err
 	}
 	if !exists {
 		return 0, domain.Invalid("工作分工元数据缺失，拒绝执行")
 	}
-	if batch.Cancelled {
+	if batch.Cancelled || batch.Settled {
 		return 0, nil
 	}
-	var live int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM issue_comments comment
-		JOIN issues issue ON issue.id=comment.issue_id JOIN projects project ON project.id=issue.project_id
-		JOIN computers computer ON computer.id=project.computer_id JOIN users owner ON owner.id=computer.user_id
-		WHERE comment.id=? AND issue.id=? AND comment.deleted_at IS NULL AND issue.deleted_at IS NULL
-		AND issue.status='open' AND project.deleted_at IS NULL AND computer.deleted_at IS NULL AND owner.deleted_at IS NULL
-		AND NOT EXISTS(SELECT 1 FROM issue_agent_instances WHERE issue_id=issue.id AND status='paused' AND deleted_at IS NULL)`, batch.CommentID, batch.IssueID).Scan(&live); err != nil || live == 0 {
+	live, err = isSQLiteWorkBatchLive(ctx, tx, batch)
+	if err != nil || !live {
 		return 0, err
 	}
 	items, err := projectSQLiteIssueWorkItems(ctx, tx, batch)
@@ -488,15 +548,23 @@ func (s *SQLite) advanceSQLiteIssueWorkBatch(ctx context.Context, key string) (i
 			continue
 		}
 		batch.Items[i].MentionID = newID("wmen")
+		items[i].MentionID = batch.Items[i].MentionID
 		if err := insertSQLiteWorkMentionTx(ctx, tx, batch.CommentID, batch.Items[i]); err != nil {
 			return 0, err
 		}
 		count++
 	}
-	if count > 0 {
-		if err := saveSQLiteIssueWorkBatchTx(ctx, tx, batch); err != nil {
-			return 0, err
-		}
+	_, allRemainingBlocked := sqliteIssueWorkBatchState(items)
+	needsSave := count > 0
+	if allRemainingBlocked && slices.ContainsFunc(batch.Items, func(item domain.IssueWorkItem) bool { return item.MentionID == "" }) {
+		batch.Settled = true
+		needsSave = true
+	}
+	if !needsSave {
+		return 0, nil
+	}
+	if err := saveSQLiteIssueWorkBatchTx(ctx, tx, batch); err != nil {
+		return 0, err
 	}
 	return count, tx.Commit()
 }

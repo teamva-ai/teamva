@@ -62,11 +62,20 @@ var (
 	}
 )
 
-// Detect 检测 open-computer-use 与 npm 的本机状态。
+// Detect detects the local open-computer-use and npm installation status.
 func Detect() Status {
+	return DetectContext(context.Background())
+}
+
+// DetectContext detects the local open-computer-use and npm installation status
+// using the caller's context for subprocess cancellation.
+func DetectContext(ctx context.Context) Status {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	status := Status{Platform: runtime.GOOS, Supported: currentPlatformSupported()}
 	if !status.Supported {
-		status.Errors = append(status.Errors, "Computer Use 官方 MCP 仅支持 macOS/Linux/Windows")
+		status.Errors = append(status.Errors, "Computer Use 官方 MCP 仅支持 macOS 和 Linux")
 		status.Binary.Error = "当前平台不受支持"
 		return status
 	}
@@ -77,7 +86,7 @@ func Detect() Status {
 		return status
 	}
 	status.Binary.Path = path
-	version, err := readVersion(path)
+	version, err := readVersion(ctx, path)
 	if err != nil {
 		status.Binary.Error = fmt.Sprintf("读取版本失败: %v", err)
 		return status
@@ -96,11 +105,12 @@ func Install(ctx context.Context) (Status, string, error) {
 	installCtx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	command := exec.CommandContext(installCtx, npm, "install", "-g", ServerName)
+	command.Env = envWithPrependPath(npm)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	runErr := command.Run()
 	summary := trimmedSummary(stdout.String(), stderr.String())
-	detected := Detect()
+	detected := DetectContext(ctx)
 	if runErr != nil {
 		return detected, summary, fmt.Errorf("npm install 失败: %s", summary)
 	}
@@ -110,10 +120,11 @@ func Install(ctx context.Context) (Status, string, error) {
 	return detected, summary, nil
 }
 
-func readVersion(path string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
+func readVersion(parent context.Context, path string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, versionTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "--version")
+	command.Env = envWithPrependPath(path)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
@@ -124,6 +135,27 @@ func readVersion(path string) (string, error) {
 		return "", errors.New(truncate(details, 200))
 	}
 	return strings.TrimSpace(truncate(stdout.String(), 200)), nil
+}
+
+func envWithPrependPath(binary string) []string {
+	dir := filepath.Dir(binary)
+	env := os.Environ()
+	if dir == "" || dir == "." {
+		return env
+	}
+	const pathPrefix = "PATH="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, pathPrefix) {
+			current := entry[len(pathPrefix):]
+			if current == "" {
+				env[i] = pathPrefix + dir
+			} else {
+				env[i] = pathPrefix + dir + string(os.PathListSeparator) + current
+			}
+			return env
+		}
+	}
+	return append(env, pathPrefix+dir)
 }
 
 func findNPM() string {
@@ -151,6 +183,13 @@ func findBinary(name string) (string, bool) {
 	}
 	for _, dir := range CommonBinDirs {
 		candidate := filepath.Join(expandHome(dir), name)
+		if executableFile(candidate) {
+			return candidate, true
+		}
+	}
+	// Fallback for nvm-managed Node installations matching findNPM.
+	matches, _ := filepath.Glob(expandHome("~/.nvm/versions/node/*/bin/" + name))
+	for _, candidate := range matches {
 		if executableFile(candidate) {
 			return candidate, true
 		}

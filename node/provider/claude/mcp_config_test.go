@@ -37,7 +37,7 @@ func TestClaudeMCPConfigKeepsFileServerAndAddsRunIssueServer(t *testing.T) {
 	if _, exists := withoutFiles.MCPServers["teamva"]; exists {
 		t.Fatalf("DisableTools still exposed file MCP: %s", disabled)
 	}
-	if _, exists := withoutFiles.MCPServers["teamva-issue"]; !exists {
-		t.Fatalf("run MCP server missing: %s", disabled)
+	if _, exists := withoutFiles.MCPServers["teamva-issue"]; exists {
+		t.Fatalf("DisableTools still exposed run MCP server: %s", disabled)
 	}
 }

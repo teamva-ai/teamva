@@ -217,42 +217,73 @@ func estimateJSONValue(value reflect.Value, limit int) (int, bool) {
 	case reflect.Struct:
 		total := 2
 		written := 0
-		typeInfo := value.Type()
-		for index := 0; index < value.NumField(); index++ {
-			fieldInfo := typeInfo.Field(index)
-			if fieldInfo.PkgPath != "" || fieldInfo.Anonymous {
-				continue
-			}
-			tag := fieldInfo.Tag.Get("json")
-			name, options, _ := strings.Cut(tag, ",")
-			if name == "-" {
-				continue
-			}
-			if name == "" {
-				name = fieldInfo.Name
-			}
-			fieldValue := value.Field(index)
-			if strings.Contains(","+options+",", ",omitempty,") && jsonEmptyValue(fieldValue) {
-				continue
-			}
-			keySize := escapedJSONStringSize(name) + 1
-			itemSize, ok := estimateJSONValue(fieldValue, limit-total-keySize)
-			if !ok {
-				return 0, false
-			}
-			total += keySize + itemSize
-			if written > 0 {
-				total++
-			}
-			written++
-			if total > limit {
-				return 0, false
-			}
-		}
-		return total, true
+		return estimateJSONStructBody(value, total, &written, limit)
 	default:
 		return boundedJSONSize(128, limit)
 	}
+}
+
+func estimateJSONStructBody(value reflect.Value, total int, written *int, limit int) (int, bool) {
+	typeInfo := value.Type()
+	for index := 0; index < value.NumField(); index++ {
+		fieldInfo := typeInfo.Field(index)
+		if fieldInfo.PkgPath != "" && !fieldInfo.Anonymous {
+			continue
+		}
+		tag := fieldInfo.Tag.Get("json")
+		name, options, _ := strings.Cut(tag, ",")
+		if name == "-" {
+			continue
+		}
+		fieldValue := value.Field(index)
+		if name == "" && fieldInfo.Anonymous {
+			embedded := fieldValue
+			for embedded.Kind() == reflect.Pointer {
+				if embedded.IsNil() {
+					embedded = reflect.Value{}
+					break
+				}
+				embedded = embedded.Elem()
+			}
+			if !embedded.IsValid() {
+				continue
+			}
+			if embedded.Kind() == reflect.Struct && embedded.Type() != timeType {
+				var ok bool
+				total, ok = estimateJSONStructBody(embedded, total, written, limit)
+				if !ok {
+					return 0, false
+				}
+				continue
+			}
+			if fieldInfo.PkgPath != "" {
+				continue
+			}
+		}
+		if fieldInfo.PkgPath != "" {
+			continue
+		}
+		if name == "" {
+			name = fieldInfo.Name
+		}
+		if strings.Contains(","+options+",", ",omitempty,") && jsonEmptyValue(fieldValue) {
+			continue
+		}
+		keySize := escapedJSONStringSize(name) + 1
+		itemSize, ok := estimateJSONValue(fieldValue, limit-total-keySize)
+		if !ok {
+			return 0, false
+		}
+		total += keySize + itemSize
+		if *written > 0 {
+			total++
+		}
+		*written++
+		if total > limit {
+			return 0, false
+		}
+	}
+	return total, true
 }
 
 func boundedJSONSize(size, limit int) (int, bool) {

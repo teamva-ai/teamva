@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	adapter "github.com/teamva-ai/teamva/node/provider"
+	nodeprotocol "github.com/teamva-ai/teamva/protocol/node"
 )
 
 const codexPermissionProfile = "teamva"
@@ -68,6 +69,23 @@ func codexRunWritableRoots(request adapter.RunRequest, repositories []string) []
 	return roots // An explicit empty array revokes prior roots on Resume.
 }
 
-// Never ask a human: Teamva runs unattended and treats the host filesystem
-// profile as the hard boundary. A blocked action fails instead of escalating.
-func codexRunApprovalPolicy() any { return "never" }
+// codexRunApprovalPolicy maps Teamva's approval mode to Codex's native
+// approvalPolicy. Read-only runs and full_access (the default) never prompt;
+// auto_edits allows workspace file edits while asking for commands/rules/MCP;
+// supervised delegates all non-read-only operations to interactive approval.
+func codexRunApprovalPolicy(readOnly bool, approvalMode string) any {
+	if readOnly {
+		return "never"
+	}
+	switch nodeprotocol.NormalizeApprovalMode(approvalMode) {
+	case nodeprotocol.ApprovalModeAutoEdits:
+		return map[string]any{"granular": map[string]any{
+			"sandbox_approval": false, "rules": true, "skill_approval": true,
+			"mcp_elicitations": true, "request_permissions": false,
+		}}
+	case nodeprotocol.ApprovalModeSupervised:
+		return "on-request"
+	default:
+		return "never"
+	}
+}

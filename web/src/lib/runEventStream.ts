@@ -1,4 +1,6 @@
 import { apiBaseURL } from "./api";
+import { queryClient } from "./query";
+import { createEventSource, isRelayActive, wasRelayMode, type EventSourceLike } from "./relay";
 import { projectActivityRunEvent } from "./activityEvents";
 import type { RunEvent } from "./types";
 import { isRunTerminalEvent } from "./runDiagnostics";
@@ -34,8 +36,8 @@ export function subscribeRunEvents(options: {
   onGap?: (afterSequence: number, incomingSequence: number) => void;
   onState?: (state: "connecting" | "connected" | "retrying") => void;
 }): () => void {
-  if (typeof EventSource === "undefined") return () => {};
-  let source: EventSource | undefined;
+  if (typeof EventSource === "undefined" && !isRelayActive() && !wasRelayMode()) return () => {};
+  let source: EventSourceLike | null | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let reconnectAttempt = 0;
@@ -45,10 +47,10 @@ export function subscribeRunEvents(options: {
     if (stopped) return;
     options.onState?.("connecting");
     const query = new URLSearchParams({ after_seq: String(lastSequence) });
-    const current = new EventSource(
-      `${apiBaseURL}/runs/${encodeURIComponent(options.runId)}/events/stream?${query}`,
-      { withCredentials: true }
+    const current = createEventSource(
+      `${apiBaseURL}/runs/${encodeURIComponent(options.runId)}/events/stream?${query}`
     );
+    if (!current) return;
     source = current;
 
     const listener = (raw: Event) => {
@@ -70,6 +72,10 @@ export function subscribeRunEvents(options: {
             connect();
           }, Math.min(5_000, 250 * 2 ** Math.min(4, reconnectAttempt - 1)));
           return;
+        }
+        if (event.event_type === "approval.requested") {
+          void queryClient.invalidateQueries({ queryKey: ["approvals"] });
+          void queryClient.invalidateQueries({ queryKey: ["instance-approvals"] });
         }
         lastSequence = event.seq;
         options.onEvent(event);

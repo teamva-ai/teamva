@@ -31,19 +31,35 @@ type Client struct {
 	closed                                         bool
 }
 type activeRun struct {
-	id          string
-	tree        *providerprocess.Tree
-	stdin       *os.File
-	writeMu     sync.Mutex
-	interrupted bool
-	cancelTools context.CancelFunc
+	id           string
+	approvalMode string
+	tree         *providerprocess.Tree
+	stdin        *os.File
+	writeMu      sync.Mutex
+	stdinClosed  bool
+	interrupted  bool
+	cancelTools  context.CancelFunc
+	approvalsMu  sync.Mutex
+	approvals    map[string]chan provider.ApprovalDecision
 }
 
 func (c *Client) Name() string { return "claude" }
 func (a *activeRun) send(value any) error {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
+	if a.stdinClosed || a.stdin == nil {
+		return os.ErrClosed
+	}
 	return json.NewEncoder(a.stdin).Encode(value)
+}
+
+func (a *activeRun) closeStdin() {
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	if !a.stdinClosed && a.stdin != nil {
+		a.stdinClosed = true
+		_ = a.stdin.Close()
+	}
 }
 func controlRequest(id, subtype string) map[string]any {
 	return map[string]any{"type": "control_request", "request_id": id, "request": map[string]any{"subtype": subtype}}
@@ -76,7 +92,7 @@ func (c *Client) Diagnose(ctx context.Context) (provider.CapabilityManifest, []n
 		close(done)
 		c.mu.Unlock()
 	}()
-	m := provider.CapabilityManifest{Provider: "claude", Streaming: true, Resume: true, Interrupt: true, MaxParallelRuns: 1, CapabilityVersion: 1}
+	m := provider.CapabilityManifest{Provider: "claude", Streaming: true, Resume: true, Interrupt: true, Approval: true, MaxParallelRuns: 1, CapabilityVersion: 1}
 	steps := []nodeprotocol.DiagnosticStep{}
 	step := func(id, status, detail string) {
 		labels := map[string]string{"executable": "Claude Code 可执行文件", "version": "CLI 隔离运行能力", "authentication": "隔离实例 API 认证"}
@@ -144,6 +160,13 @@ func (c *Client) Diagnose(ctx context.Context) (provider.CapabilityManifest, []n
 		if model := account[name]; model != "" && !seen[model] {
 			m.Models = append(m.Models, model)
 			seen[model] = true
+		}
+	}
+	if len(m.Models) == 0 {
+		m.Models = []string{
+			"claude-sonnet-4-6",
+			"claude-opus-4-6",
+			"claude-haiku-4-5",
 		}
 	}
 	return m, steps, nil
@@ -225,7 +248,11 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 		c.mu.Unlock()
 		return session, errors.New("claude instance is closed or busy")
 	}
-	a := &activeRun{id: request.RunID}
+	a := &activeRun{
+		id:           request.RunID,
+		approvalMode: nodeprotocol.NormalizeApprovalMode(request.ApprovalMode),
+		approvals:    make(map[string]chan provider.ApprovalDecision),
+	}
 	c.active = a
 	c.mu.Unlock()
 	defer func() {
@@ -240,10 +267,10 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 		return session, errors.New("prepare claude input failed")
 	}
 	defer stdinRead.Close()
-	defer stdinWrite.Close()
 	c.mu.Lock()
 	a.stdin = stdinWrite
 	c.mu.Unlock()
+	defer a.closeStdin()
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		return session, errors.New("prepare claude output failed")
@@ -373,22 +400,48 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 	emit := boundary.emit
 	projection := newStreamProjection(emit)
 	terminal := false
+	controlErrors := make(chan error, 16)
+	var controlWG sync.WaitGroup
+	stopControls := func() {
+		cancelTools()
+		controlWG.Wait()
+	}
 	defer func() {
-		if projection.compactionID != "" {
-			status := "failed"
-			if errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded) || a.isInterrupted(c) {
-				status = "cancelled"
-			}
-			_ = emit("context.compaction", map[string]any{"id": projection.compactionID, "status": status, "reason": "Run ended before Claude reported compaction completion"})
+		needsCompaction := projection.compactionID != ""
+		needsFinished := !terminal && (returnErr != nil || a.isInterrupted(c))
+		if !needsCompaction && !needsFinished {
+			return
 		}
-		if !terminal && returnErr != nil {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cleanupCancel()
+		cleanupBoundary := newEventBoundary(redact, func(kind string, payload map[string]any) error {
+			return sink(cleanupCtx, provider.Event{RunID: request.RunID, Type: kind, Payload: payload, OccurredAt: time.Now().UTC()})
+		})
+		if needsCompaction {
 			status := "failed"
 			if errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded) || a.isInterrupted(c) {
 				status = "cancelled"
 			}
-			_ = emit("run.finished", map[string]any{"status": status, "reason": returnErr.Error()})
+			_ = cleanupBoundary.emit("context.compaction", map[string]any{"id": projection.compactionID, "status": status, "reason": "Run ended before Claude reported compaction completion"})
+			projection.compactionID = ""
+		}
+		if needsFinished {
+			status := "failed"
+			reason := ""
+			if returnErr != nil {
+				reason = returnErr.Error()
+			}
+			if errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded) || a.isInterrupted(c) {
+				status = "cancelled"
+			}
+			payload := map[string]any{"status": status}
+			if reason != "" {
+				payload["reason"] = reason
+			}
+			_ = cleanupBoundary.emit("run.finished", payload)
 		}
 	}()
+	defer stopControls()
 	initID := "initialize-" + randomID()
 	init := controlRequest(initID, "initialize")
 	init["request"].(map[string]any)["hooks"] = nil
@@ -403,16 +456,35 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 		select {
 		case <-ctx.Done():
 			return session, ctx.Err()
+		case ctrlErr := <-controlErrors:
+			return session, ctrlErr
 		case <-timer.C:
 			if !initialized {
 				return session, errors.New("claude SDK initialization timed out")
 			}
 		case message, ok := <-messages:
 			if !ok {
+				stopControls()
+				select {
+				case ctrlErr := <-controlErrors:
+					return session, ctrlErr
+				default:
+				}
 				if ctx.Err() != nil {
 					return session, ctx.Err()
 				}
-				if a.isInterrupted(c) {
+				if c.wasInterrupted(request.RunID) {
+					if projection.compactionID != "" {
+						_ = emit("context.compaction", map[string]any{"id": projection.compactionID, "status": "cancelled", "reason": "Run ended before Claude reported compaction completion"})
+						projection.compactionID = ""
+					}
+					if session.ID != "" {
+						terminal = true
+						if err = emit("run.finished", map[string]any{"status": "cancelled"}); err != nil {
+							return session, err
+						}
+						return session, nil
+					}
 					return session, context.Canceled
 				}
 				scanErr := <-scanErrors
@@ -442,12 +514,27 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 				continue
 			}
 			if typeName == "control_request" {
-				if err = c.handleControl(toolCtx, a, scope, message, emit, redact); err != nil {
-					return session, err
-				}
+				controlWG.Add(1)
+				go func(msg map[string]any) {
+					defer controlWG.Done()
+					if ctrlErr := c.handleControl(toolCtx, a, scope, msg, emit, redact); ctrlErr != nil {
+						select {
+						case controlErrors <- ctrlErr:
+						default:
+						}
+					}
+				}(message)
 				continue
 			}
 			if typeName == "control_cancel_request" {
+				if cancelID := stringValue(message["request_id"]); cancelID != "" {
+					a.approvalsMu.Lock()
+					if ch, exists := a.approvals[cancelID]; exists {
+						delete(a.approvals, cancelID)
+						close(ch)
+					}
+					a.approvalsMu.Unlock()
+				}
 				continue
 			}
 			if native := stringValue(message["session_id"]); native != "" && native != id {
@@ -471,9 +558,15 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 				continue
 			}
 			if typeName == "result" {
+				stopControls()
+				select {
+				case ctrlErr := <-controlErrors:
+					return session, ctrlErr
+				default:
+				}
 				terminal = true
 				status := resultStatus(message)
-				if a.isInterrupted(c) {
+				if c.wasInterrupted(request.RunID) {
 					status = "cancelled"
 				}
 				if err = projection.result(message, status); err != nil {
@@ -507,8 +600,11 @@ func (c *Client) run(ctx context.Context, request provider.RunRequest, sink prov
 				if err = emit("run.finished", payload); err != nil {
 					return session, err
 				}
-				_ = a.stdin.Close()
+				a.closeStdin()
 				if status == "cancelled" {
+					if c.wasInterrupted(request.RunID) && ctx.Err() == nil && session.ID != "" {
+						return session, nil
+					}
 					return session, context.Canceled
 				}
 				if status == "failed" {
@@ -530,12 +626,29 @@ func (a *activeRun) isInterrupted(c *Client) bool {
 	defer c.mu.Unlock()
 	return a.interrupted
 }
+
+func (c *Client) wasInterrupted(runID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.active != nil && c.active.id == runID && c.active.interrupted
+}
+type runNotActiveError struct {
+	provider string
+	runID    string
+}
+
+func (e *runNotActiveError) Error() string {
+	return fmt.Sprintf("%s run %s is not active", e.provider, e.runID)
+}
+
+func (e *runNotActiveError) RunNotActive() bool { return true }
+
 func (c *Client) Interrupt(ctx context.Context, runID string) error {
 	c.mu.Lock()
 	a := c.active
 	if a == nil || a.id != runID {
 		c.mu.Unlock()
-		return errors.New("claude run is not active")
+		return &runNotActiveError{provider: c.Name(), runID: runID}
 	}
 	a.interrupted = true
 	ready := a.stdin != nil
@@ -689,10 +802,41 @@ func (c *Client) handleControl(ctx context.Context, a *activeRun, scope *toolSco
 	responseError := ""
 	switch request["subtype"] {
 	case "can_use_tool":
-		// Teamva never asks a human. The exposed catalog is fixed by --tools ""
-		// and --strict-mcp-config, and every SDK tool call still passes
-		// scope.call, which rejects anything outside the Run's granted scope.
-		response = map[string]any{"behavior": "allow", "updatedInput": request["input"]}
+		toolName := stringValue(request["tool_name"])
+		if a.approvalMode == nodeprotocol.ApprovalModeFullAccess || claudeAutoAllowsTool(a.approvalMode, toolName) {
+			response = map[string]any{"behavior": "allow", "updatedInput": request["input"]}
+			break
+		}
+		decisionCh := make(chan provider.ApprovalDecision, 1)
+		a.approvalsMu.Lock()
+		a.approvals[id] = decisionCh
+		a.approvalsMu.Unlock()
+		defer func() {
+			a.approvalsMu.Lock()
+			delete(a.approvals, id)
+			a.approvalsMu.Unlock()
+		}()
+		if err := emit("approval.requested", map[string]any{
+			"request_id":        id,
+			"action_kind":       toolName,
+			"normalized_action": map[string]any{"tool": toolName, "input": request["input"]},
+			"risk":              "high",
+		}); err != nil {
+			return err
+		}
+		select {
+		case decision, ok := <-decisionCh:
+			if !ok {
+				return nil
+			}
+			if decision.Decision == "approved" {
+				response = map[string]any{"behavior": "allow", "updatedInput": request["input"]}
+			} else {
+				response = map[string]any{"behavior": "deny", "message": "Denied by user approval policy"}
+			}
+		case <-ctx.Done():
+			response = map[string]any{"behavior": "deny", "message": "Run cancelled while waiting for approval"}
+		}
 	case "mcp_message":
 		if request["server_name"] != mcpServerName {
 			responseType = "error"
@@ -758,13 +902,55 @@ func claudeMCPConfig(disabled bool, mcpURL, token string) string {
 	servers := map[string]any{}
 	if !disabled {
 		servers["teamva"] = map[string]any{"type": "sdk", "name": "teamva"}
-	}
-	if mcpURL != "" && token != "" {
-		servers["teamva-issue"] = map[string]any{
-			"type": "http", "url": mcpURL,
-			"headers": map[string]string{"Authorization": "Bearer " + token},
+		if mcpURL != "" && token != "" {
+			servers["teamva-issue"] = map[string]any{
+				"type": "http", "url": mcpURL,
+				"headers": map[string]string{"Authorization": "Bearer " + token},
+			}
 		}
 	}
 	encoded, _ := json.Marshal(map[string]any{"mcpServers": servers})
 	return string(encoded)
+}
+
+func claudeAutoAllowsTool(mode, toolName string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(toolName))
+	if strings.HasPrefix(normalized, "mcp__teamva-issue__") {
+		return true
+	}
+	base := strings.TrimPrefix(normalized, "mcp__"+mcpServerName+"__")
+	if bridgeReadTools[base] {
+		return true
+	}
+	switch base {
+	case "read_file", "list_directory", "search_files", "read", "glob", "grep", "ls":
+		return true
+	case "write_file", "edit_file", "edit", "write", "multiedit", "notebookedit":
+		return mode == nodeprotocol.ApprovalModeAutoEdits
+	default:
+		return false
+	}
+}
+
+func (c *Client) DecideApproval(_ context.Context, decision provider.ApprovalDecision) error {
+	c.mu.Lock()
+	a := c.active
+	c.mu.Unlock()
+	if a == nil || a.id != decision.RunID {
+		return fmt.Errorf("claude approval %s is not pending (run %s)", decision.RequestID, decision.RunID)
+	}
+	a.approvalsMu.Lock()
+	ch, ok := a.approvals[decision.RequestID]
+	if ok {
+		delete(a.approvals, decision.RequestID)
+	}
+	a.approvalsMu.Unlock()
+	if !ok {
+		return fmt.Errorf("claude approval %s is not pending (run %s)", decision.RequestID, decision.RunID)
+	}
+	select {
+	case ch <- decision:
+	default:
+	}
+	return nil
 }

@@ -34,9 +34,10 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Link from "../components/Link.svelte";
   import ModelPicker from "../ui/ModelPicker.svelte";
-  import Modal from "../ui/Modal.svelte";
+  import Modal, { hasOpenModal } from "../ui/Modal.svelte";
   import ModelAPISetup, { type ConfiguredModelProvider } from "../components/ModelAPISetup.svelte";
   import { providerName } from "../lib/helpers";
+  import { toastSuccess } from "../lib/toast.svelte";
   import { useConsole } from "./shared.svelte";
 
   interface AgentRevisionResponse {
@@ -101,6 +102,8 @@
   let apiSetupOpen = $state(false);
   let apiSetupBusy = $state(false);
   let apiSetupTarget = "";
+  let agentSearch = $state("");
+  let localSkillSearch = $state("");
 
   const editing = $derived(agentItems.find((item) => item.id === editingId));
   // Built-in identity protection does not restrict Provider choices. Specific
@@ -110,7 +113,12 @@
   $effect(() => {
     if (!editing || editing.system_role !== "general" || editing.current_revision_id || formServiceId || defaultedAgent === editing.id) return;
     const builtin = editableServices.find((item) => item.provider === "opencode");
-    if (builtin) { defaultedAgent = editing.id; formServiceId = builtin.id; }
+    if (builtin) {
+      const wasClean = !formDirty;
+      defaultedAgent = editing.id;
+      formServiceId = builtin.id;
+      if (wasClean) markFormPristine();
+    }
   });
   const formFingerprint = $derived(
     JSON.stringify([formName, formNote, formServiceId, formModel, formPrompt, boundSkills])
@@ -121,9 +129,12 @@
   function markFormPristine() {
     formBaseline = formFingerprint;
   }
+  const selectedService = $derived(computerAgents.find((item) => item.id === formServiceId));
+  const supportsSkills = $derived(
+    selectedService ? selectedService.capabilities?.skills !== false : true
+  );
   const modelOptions = $derived(
-    (computerAgents.find((item) => item.id === formServiceId)?.capabilities?.models as
-      string[] | undefined) ?? []
+    (selectedService?.capabilities?.models as string[] | undefined) ?? []
   );
   const boundPackageIds = $derived(
     new Set(boundSkills.map((id) => boundSkillDetails[id]?.id ?? id))
@@ -136,6 +147,24 @@
       }))
       .filter((item) => !boundPackageIds.has(item.installation.skill_package_id))
   );
+  const filteredAgents = $derived.by(() => {
+    const query = agentSearch.trim().toLowerCase();
+    if (!query) return agentItems;
+    return agentItems.filter(
+      (item) =>
+        item.name.toLowerCase().includes(query) ||
+        (item.note ?? "").toLowerCase().includes(query)
+    );
+  });
+  const filteredLocalSkills = $derived.by(() => {
+    const query = localSkillSearch.trim().toLowerCase();
+    if (!query) return localSkills;
+    return localSkills.filter((item) => {
+      const name = (item.skill?.name ?? item.installation.skill_package_id).toLowerCase();
+      const desc = (item.skill?.description ?? "").toLowerCase();
+      return name.includes(query) || desc.includes(query);
+    });
+  });
 
   function resetForm() {
     formName = "";
@@ -257,7 +286,7 @@
         note: formNote.trim(),
         model: formModel.trim(),
         system_prompt: formPrompt,
-        skill_version_ids: boundSkills
+        skill_version_ids: supportsSkills ? boundSkills : []
       };
       if (editorMode === "edit" && editing) {
         body.expected_version = formVersion;
@@ -289,10 +318,29 @@
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["agents", item.computer_id] }),
         queryClient.invalidateQueries({ queryKey: ["agents-all"] }),
-        queryClient.invalidateQueries({ queryKey: ["work-assistant"] })
+        queryClient.invalidateQueries({ queryKey: ["work-assistant"] }),
+        queryClient.invalidateQueries({ queryKey: ["onboarding"] })
       ]);
+      toastSuccess(t("programmingTools.executableSaved"));
     }
   }));
+
+  const canSubmitForm = $derived(
+    Boolean(formName.trim()) &&
+      !revisionLoading &&
+      !revisionError &&
+      Boolean(formServiceId) &&
+      !saveAgent.isPending &&
+      !(editorMode === "edit" && Boolean(editing?.current_revision_id) && !formDirty)
+  );
+
+  function handleFormKeydown(event: KeyboardEvent) {
+    if (hasOpenModal() || (!readyServices.length && editorMode === "create")) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (canSubmitForm) saveAgent.mutate();
+    }
+  }
 
   function openModelAPI() {
     apiSetupTarget = `${editorMode}:${editingId}`;
@@ -312,14 +360,14 @@
     void queryClient.invalidateQueries({ queryKey: ["agent-services", computer?.id] });
   }
 
-  const deleteAgent = createMutation<void, Error, void>(() => ({
-    mutationFn: () =>
-      api<void>(`/agents/${pendingDelete!.id}?expected_version=${pendingDelete!.version}`, {
+  const deleteAgent = createMutation<void, Error, Agent>(() => ({
+    mutationFn: (target) =>
+      api<void>(`/agents/${target.id}?expected_version=${target.version}`, {
         method: "DELETE"
       }),
-    onSuccess: async () => {
-      const deletedId = pendingDelete?.id;
-      pendingDelete = null;
+    onSuccess: async (_result, deleted) => {
+      const deletedId = deleted.id;
+      if (pendingDelete?.id === deletedId) pendingDelete = null;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["agents", computer?.id] }),
         queryClient.invalidateQueries({ queryKey: ["agents-all"] })
@@ -329,11 +377,12 @@
         if (next) void openEdit(next);
         else openCreate();
       }
+      toastSuccess(t("agents.deleteAgent"));
     }
   }));
 
   function bindSkill(versionId: string, targetIndex = boundSkills.length) {
-    if (revisionLoading || revisionError || saveAgent.isPending) return;
+    if (!supportsSkills || revisionLoading || revisionError || saveAgent.isPending) return;
     const installation = (installedSkills.data?.items ?? []).find(
       (candidate) => candidate.skill_package_version_id === versionId
     );
@@ -373,12 +422,17 @@
     event.preventDefault();
     event.stopPropagation();
     const id = dragSkill?.id || event.dataTransfer?.getData("text/plain");
+    dragSkill = null;
     if (!id) return;
+    const isBound = boundSkills.includes(id);
+    const isInstalled = (installedSkills.data?.items ?? []).some(
+      (item) => item.skill_package_version_id === id
+    );
+    if (!isBound && !isInstalled) return;
     const sourceIndex = boundSkills.indexOf(id);
     const adjustedIndex =
       sourceIndex >= 0 && sourceIndex < targetIndex ? targetIndex - 1 : targetIndex;
     bindSkill(id, adjustedIndex);
-    dragSkill = null;
   }
 
   function dropOnLocal(event: DragEvent) {
@@ -388,6 +442,8 @@
     dragSkill = null;
   }
 </script>
+
+<svelte:window onkeydown={handleFormKeydown} />
 
 {#if !computer}
   <div class="grid h-full place-items-center p-4">
@@ -402,6 +458,7 @@
           type="button"
           onclick={() => requestEditor({ kind: "create" })}
           disabled={!readyServices.length || agents.isLoading || saveAgent.isPending}
+          title={!readyServices.length ? t("agents.noReadyServiceDesc") : undefined}
         >
           <Plus size={14} />{t("agents.newAgent")}
         </Button>
@@ -423,6 +480,17 @@
               >{agentItems.length}</span
             >
           </header>
+          {#if agentItems.length > 4}
+            <div class="shrink-0 border-b border-border px-2 py-1.5">
+              <Input
+                controlSize="sm"
+                type="search"
+                bind:value={agentSearch}
+                placeholder={t("issues.sessionSearch")}
+                aria-label={t("agents.existingAgents")}
+              />
+            </div>
+          {/if}
           <div class="min-h-0 flex-1 overflow-y-auto p-2">
             {#if agents.error}
               <ErrorNotice error={agents.error} />
@@ -432,30 +500,42 @@
               <div class="px-2 py-6 text-center text-xs leading-relaxed text-muted">
                 {t("agents.noAgentsDesc")}
               </div>
+            {:else if !filteredAgents.length}
+              <div class="px-2 py-6 text-center text-xs leading-relaxed text-muted">
+                {t("search.noResults")}
+              </div>
             {:else}
               <div class="grid gap-1">
-                {#each agentItems as item (item.id)}
+                {#each filteredAgents as item (item.id)}
                   {@const service = computerAgents.find(
                     (candidate) => candidate.id === item.agent_service_id
                   )}
+                  {@const isSelected = editingId === item.id && editorMode === "edit"}
                   <button
-                    class="group grid min-w-0 grid-cols-[34px_minmax(0,1fr)] items-center gap-2 rounded-sm border px-2 py-2 text-left transition-colors {editingId ===
-                      item.id && editorMode === 'edit'
+                    class="group grid min-w-0 cursor-pointer grid-cols-[34px_minmax(0,1fr)] items-center gap-2 rounded-sm border px-2 py-2 text-left transition-colors {isSelected
                       ? 'border-border-strong bg-surface shadow-[inset_3px_0_0_var(--color-accent)]'
                       : 'border-transparent bg-transparent hover:bg-surface-hover'}"
                     type="button"
+                    aria-current={isSelected ? "page" : undefined}
                     data-agent-id={item.id}
                     onclick={() => requestEditor({ kind: "edit", id: item.id })}
                     disabled={saveAgent.isPending}
                   >
                     <span
-                      class="grid size-[34px] place-items-center rounded-sm bg-surface text-secondary"
+                      class="grid size-[34px] place-items-center rounded-sm text-secondary {isSelected
+                        ? 'border border-border/60 bg-surface-subtle'
+                        : 'bg-surface'}"
                       ><Bot size={16} /></span
                     >
                     <span class="min-w-0">
                       <span class="flex min-w-0 items-center gap-1.5">
                         <strong class="min-w-0 flex-1 truncate text-xs font-semibold">{item.name}</strong>
-                        <span class="shrink-0 rounded-sm bg-surface px-1.5 py-0.5 text-2xs text-muted">{service?.provider ? providerName(service.provider) : t("scheduleEditor.unconfiguredAgent")}</span>
+                        <span
+                          class="shrink-0 rounded-sm px-1.5 py-0.5 text-2xs text-muted {isSelected
+                            ? 'border border-border/60 bg-surface-subtle'
+                            : 'bg-surface'}"
+                          >{service?.provider ? providerName(service.provider) : t("scheduleEditor.unconfiguredAgent")}</span
+                        >
                         <span
                           class="size-2 shrink-0 rounded-full {item.status === 'active'
                             ? 'bg-success'
@@ -472,12 +552,13 @@
               </div>
             {/if}
           </div>
-          <footer class="shrink-0 border-t border-border p-2">
+          <footer class="shrink-0 border-t border-border p-2 max-md:hidden">
             <Button
               class="w-full"
               type="button"
               onclick={() => requestEditor({ kind: "create" })}
               disabled={!readyServices.length || agents.isLoading || saveAgent.isPending}
+              title={!readyServices.length ? t("agents.noReadyServiceDesc") : undefined}
             >
               <Plus size={13} />{t("agents.newAgent")}
             </Button>
@@ -490,7 +571,23 @@
               <EmptyState
                 title={t("agents.noReadyService")}
                 description={t("agents.noReadyServiceDesc")}
-              />
+              >
+                {#snippet action()}
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    {#if computerAgents.some((service) => service.provider === "opencode")}
+                      <Button variant="primary" type="button" onclick={openModelAPI}>
+                        {t("onboarding.addModelProvider")}
+                      </Button>
+                    {/if}
+                    <Link
+                      to="/settings"
+                      class="inline-flex min-h-8 items-center gap-1.5 rounded-sm border border-border bg-surface px-3 text-xs font-medium text-text no-underline hover:bg-surface-hover"
+                    >
+                      {t("shell.settings")}
+                    </Link>
+                  </div>
+                {/snippet}
+              </EmptyState>
             </div>
           {:else}
             <form
@@ -636,7 +733,12 @@
                         <ArrowLeftRight size={16} class="text-muted" />
                       </div>
                     </header>
-                    <div class="grid grid-cols-2 gap-3 p-3 max-lg:grid-cols-1">
+                    {#if !supportsSkills && selectedService}
+                      <div role="status" class="border-b border-warning/25 bg-warning-subtle px-4 py-2.5 text-2xs leading-relaxed text-warning">
+                        {t("composerTools.skillsUnsupportedBanner", { provider: providerName(selectedService.provider) })}
+                      </div>
+                    {/if}
+                    <div class="grid grid-cols-2 gap-3 p-3 max-lg:grid-cols-1 {!supportsSkills ? 'opacity-55' : ''}">
                       <section
                         class="flex min-h-[250px] min-w-0 flex-col overflow-hidden rounded-sm border border-border bg-surface"
                         aria-label={t("agents.boundSkills")}
@@ -706,6 +808,17 @@
                             ><HardDrive size={12} />{localSkills.length}</span
                           >
                         </header>
+                        {#if localSkills.length > 5}
+                          <div class="shrink-0 border-b border-border px-2 py-1.5">
+                            <Input
+                              controlSize="sm"
+                              type="search"
+                              bind:value={localSkillSearch}
+                              placeholder={t("issues.sessionSearch")}
+                              aria-label={t("agents.localSkills")}
+                            />
+                          </div>
+                        {/if}
                         <div class="min-h-0 flex-1 overflow-y-auto p-2">
                           {#if skillPackages.error || installedSkills.error}
                             <ErrorNotice error={skillPackages.error ?? installedSkills.error} />
@@ -723,9 +836,15 @@
                                 ></span
                               >
                             </div>
+                          {:else if !filteredLocalSkills.length}
+                            <div
+                              class="grid h-full min-h-40 place-items-center rounded-sm border border-dashed border-border px-5 text-center text-2xs leading-relaxed text-muted"
+                            >
+                              {t("search.noResults")}
+                            </div>
                           {:else}
                             <div class="grid gap-1.5" role="list">
-                              {#each localSkills as item (item.installation.id)}
+                              {#each filteredLocalSkills as item (item.installation.id)}
                                 {@const skill = item.skill}
                                 <div
                                   class="grid cursor-grab select-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-sm border border-border bg-surface px-2.5 py-2 text-xs active:cursor-grabbing"
@@ -753,6 +872,7 @@
                                   </span>
                                   <Button controlSize="sm"
                                     type="button"
+                                    disabled={!supportsSkills}
                                     onclick={() =>
                                       bindSkill(item.installation.skill_package_version_id)}
                                     ><Plus size={12} />{t("agents.add")}</Button
@@ -781,7 +901,9 @@
         danger
         busy={deleteAgent.isPending}
         error={deleteAgent.error}
-        onConfirm={() => deleteAgent.mutate()}
+        onConfirm={() => {
+          if (pendingDelete) deleteAgent.mutate(pendingDelete);
+        }}
         onCancel={() => (pendingDelete = null)}
       />
     {/if}

@@ -168,7 +168,7 @@ func (s *SQLite) ClaimLocalCommand(
 		UPDATE command_outbox
 		SET status = 'uncertain', available_at = ?, last_error = 'claim_lease_expired',
 		    claimed_at = NULL, lease_until = NULL, claim_token = NULL
-		WHERE command_name IN ('run.start', 'run.stop', 'run.steer', 'approval.decide')
+		WHERE command_name IN `+queuedLocalCommandNames+`
 		  AND status = 'processing' AND lease_until <= ?
 	`+exclusionSQL, expireArgs...); err != nil {
 		return LocalCommand{}, false, err
@@ -355,6 +355,10 @@ func (s *SQLite) CompleteLocalCommand(ctx context.Context, id, claimToken string
 	resultTag, err := tx.ExecContext(ctx, `
 		UPDATE command_outbox
 		SET status = 'completed', result = ?, completed_at = ?, last_error = NULL,
+		    payload = CASE
+		        WHEN command_name IN ('run.start', 'run.steer') THEN json_remove(payload, '$.attachments')
+		        ELSE payload
+		    END,
 		    claimed_at = NULL, lease_until = NULL, claim_token = NULL
 		WHERE id = ? AND status = 'processing' AND claim_token = ?
 		  AND (command_name <> 'approval.decide' OR `+sqliteCurrentApprovalDecision+`)
@@ -474,6 +478,10 @@ func (s *SQLite) FailLocalCommand(ctx context.Context, id, claimToken, lastError
 	resultTag, err := tx.ExecContext(ctx, `
 		UPDATE command_outbox
 		SET status = 'failed', result = ?, completed_at = ?, last_error = ?,
+		    payload = CASE
+		        WHEN command_name IN ('run.start', 'run.steer') THEN json_remove(payload, '$.attachments')
+		        ELSE payload
+		    END,
 		    claimed_at = NULL, lease_until = NULL, claim_token = NULL
 		WHERE id = ? AND status = 'processing' AND claim_token = ?
 	`, nullableJSON(result), sqliteTimeValue(now), lastError, id, claimToken)

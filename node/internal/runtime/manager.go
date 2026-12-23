@@ -324,6 +324,11 @@ func (m *Manager) Get(ctx context.Context, runID string, key InstanceKey, config
 			}
 			item, err := m.newAdapter(key, existing.configDir, config)
 			if err != nil {
+				if existing.idleTimer != nil {
+					existing.idleTimer.Stop()
+					existing.idleTimer = nil
+				}
+				delete(m.instances, key)
 				m.mu.Unlock()
 				return nil, "", err
 			}
@@ -448,6 +453,22 @@ type InstanceConfig = adapter.InstanceConfig
 // writeProviderConfig 把 Agent 绑定的完整 Skill 制品复制进实例私有配置目录。
 // 复制前校验内容摘要，避免数据库绑定与本机文件漂移。
 func (m *Manager) writeProviderConfig(configDir string, config InstanceConfig) error {
+	skillsRoot := filepath.Join(configDir, "skills")
+	desired := make(map[string]bool, len(config.Skills))
+	for _, skill := range config.Skills {
+		desired[sanitize(skill.Slug)] = true
+	}
+	if entries, err := os.ReadDir(skillsRoot); err == nil {
+		for _, entry := range entries {
+			if !desired[entry.Name()] {
+				if rmErr := os.RemoveAll(filepath.Join(skillsRoot, entry.Name())); rmErr != nil {
+					return fmt.Errorf("prune unbound instance Skill %s: %w", entry.Name(), rmErr)
+				}
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect instance Skills directory: %w", err)
+	}
 	if len(config.Skills) == 0 {
 		return nil
 	}

@@ -252,15 +252,19 @@ func (s *SQLite) ClaimAutoTitle(ctx context.Context, now time.Time, lease time.D
 			}
 			continue
 		}
-		var provider, model, prompt, agentID, revisionID string
-		err = tx.QueryRowContext(ctx, `SELECT a.id,v.id,s.provider,COALESCE(v.model,''),COALESCE(v.system_prompt,'')
+		var provider, model, prompt, agentID, revisionID, serviceStatus string
+		err = tx.QueryRowContext(ctx, `SELECT a.id,v.id,s.provider,COALESCE(v.model,''),COALESCE(v.system_prompt,''),s.status
 			FROM agents a JOIN computers c ON c.id=a.computer_id JOIN users u ON u.id=c.user_id
 			JOIN agent_revisions v ON v.agent_id=a.id AND v.id=CASE WHEN ?='' THEN a.current_revision_id ELSE ? END
 			JOIN agent_services s ON s.id=v.agent_service_id AND s.computer_id=a.computer_id
 			WHERE c.user_id=? AND a.system_role='general' AND a.status='active' AND a.deleted_at IS NULL
-			AND c.deleted_at IS NULL AND u.deleted_at IS NULL AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND s.status='ready'`,
-			state.RevisionID, state.RevisionID, state.UserID).Scan(&agentID, &revisionID, &provider, &model, &prompt)
-		if errors.Is(err, sql.ErrNoRows) {
+			AND c.deleted_at IS NULL AND u.deleted_at IS NULL AND v.deleted_at IS NULL AND s.deleted_at IS NULL`,
+			state.RevisionID, state.RevisionID, state.UserID).Scan(&agentID, &revisionID, &provider, &model, &prompt, &serviceStatus)
+		if err == nil && serviceStatus == "probing" {
+			// Defer while Lumi's provider is still probing so queued titles keep their seed.
+			continue
+		}
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && serviceStatus != "ready") {
 			state.Mode = "failed"
 			state.Failure = "lumi_unavailable"
 			state.Seed = ""

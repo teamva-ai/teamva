@@ -327,6 +327,46 @@ func (c *Controller) GetRunGitSnapshots(ctx context.Context, runID string) ([]no
 	return c.runtime.GetRunGitSnapshots(ctx, runID)
 }
 
+func (c *Controller) GetRunCheckpoint(ctx context.Context, runID string) (*nodeprotocol.RunCheckpointRecord, error) {
+	return c.runtime.GetRunCheckpoint(ctx, runID)
+}
+
+func (c *Controller) RollbackRunCheckpoint(ctx context.Context, req nodeprotocol.RollbackCheckpointRequest) (nodeprotocol.RollbackCheckpointResult, error) {
+	return c.runtime.RollbackRunCheckpoint(ctx, req)
+}
+
+func (c *Controller) GetGitWorktreeStatus(ctx context.Context, req nodeprotocol.GitWorktreeStatusRequest) (nodeprotocol.GitWorktreeStatusResult, error) {
+	return c.runtime.GetGitWorktreeStatus(ctx, req)
+}
+
+func (c *Controller) CommitGitChanges(ctx context.Context, req nodeprotocol.GitCommitRequest) (nodeprotocol.GitCommitResult, error) {
+	return c.runtime.CommitGitChanges(ctx, req)
+}
+
+func (c *Controller) MergeIssueWorktree(ctx context.Context, req nodeprotocol.GitMergeWorktreeRequest) (nodeprotocol.GitMergeWorktreeResult, error) {
+	return c.runtime.MergeIssueWorktree(ctx, req)
+}
+
+func (c *Controller) CleanupIssueWorktrees(ctx context.Context, issueID string) error {
+	return c.runtime.CleanupIssueWorktrees(ctx, issueID)
+}
+
+func (c *Controller) CreateGitPullRequest(ctx context.Context, req nodeprotocol.GitCreatePRRequest) (nodeprotocol.GitCreatePRResult, error) {
+	return c.runtime.CreateGitPullRequest(ctx, req)
+}
+
+func (c *Controller) ResolveIssueGitResources(ctx context.Context, projectID, issueID string, resources []nodeprotocol.GitResourceRequest) ([]nodeprotocol.GitResourceRequest, error) {
+	return c.runtime.ResolveIssueGitResources(ctx, projectID, issueID, resources)
+}
+
+func (c *Controller) ResolveIssueWorktreePaths(issueID string) map[string]string {
+	return c.runtime.ResolveIssueWorktreePaths(issueID)
+}
+
+func (c *Controller) ListIssueWorktreeSummaries(ctx context.Context, issueIDs []string) ([]nodeprotocol.IssueWorktreeSummary, error) {
+	return c.runtime.ListIssueWorktreeSummaries(ctx, issueIDs)
+}
+
 // RecycleIdleProvider is the local operational boundary used by diagnostics
 // and acceptance cleanup. Active Runs are reported but never interrupted.
 func (c *Controller) RecycleIdleProvider(ctx context.Context, provider string) (nodeprotocol.ProviderRuntimeRecycleResult, error) {

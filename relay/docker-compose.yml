@@ -1,0 +1,17 @@
+services:
+  teamva-relay:
+    build: .
+    image: teamva-relay:latest
+    container_name: teamva-relay
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      TEAMVA_RELAY_LISTEN: "0.0.0.0:8443"
+      # Optional: require hosts to present this bearer token when registering a tunnel.
+      TEAMVA_RELAY_HOST_TOKEN: "${TEAMVA_RELAY_HOST_TOKEN:-}"
+      # Optional: mount built web/dist to /web-dist and set TEAMVA_RELAY_WEB_DIR=/web-dist
+      # so external browsers can open the full Teamva workbench directly at /relay.
+      TEAMVA_RELAY_WEB_DIR: "${TEAMVA_RELAY_WEB_DIR:-}"
+    # volumes:
+    #   - ../web/dist:/web-dist:ro

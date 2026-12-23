@@ -178,8 +178,20 @@ func (s *SQLite) UpdateIssue(ctx context.Context, userID, id string, expectedVer
 	if item.Version != expectedVersion {
 		return domain.Issue{}, versionConflict(item.Version)
 	}
-	previousTitle, previousDescription := item.Title, item.Description
+	previousTitle, previousDescription, previousWorktreeHint := item.Title, item.Description, item.WorktreeHint
 	update(&item)
+	if item.WorktreeHint != previousWorktreeHint {
+		var nonReadOnlyRuns int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM runs
+			WHERE issue_id = ? AND deleted_at IS NULL AND read_only = 0
+		`, id).Scan(&nonReadOnlyRuns); err != nil {
+			return domain.Issue{}, err
+		}
+		if nonReadOnlyRuns > 0 {
+			return domain.Issue{}, domain.Conflict("worktree_mode_locked", "任务已产生可写代码运行，不能中途切换隔离 Worktree 模式", nil)
+		}
+	}
 	if item.TitleEdited || item.Title != previousTitle {
 		if err := manualAutoTitleTx(ctx, tx, "issue", id); err != nil {
 			return domain.Issue{}, err
@@ -251,15 +263,40 @@ func (s *SQLite) DeleteIssue(ctx context.Context, userID, id string, expectedVer
 		      WHERE owning_computer.user_id = ? AND owning_project.deleted_at IS NULL
 		        AND owning_computer.deleted_at IS NULL AND owning_user.deleted_at IS NULL
 		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM runs
+		      WHERE runs.issue_id = issues.id AND runs.deleted_at IS NULL
+		        AND runs.status IN ('queued','starting','running','waiting_approval','cancelling')
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM issue_agent_goals
+		      WHERE issue_agent_goals.issue_id = issues.id AND issue_agent_goals.deleted_at IS NULL
+		        AND issue_agent_goals.status IN ('active','paused','blocked','budget_reached')
+		  )
 	`, now, now, id, expectedVersion, userID)
 	if err != nil {
 		return err
 	}
 	if rows, _ := result.RowsAffected(); rows == 1 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE issue_comment_mentions
+			SET status = 'dead_letter', last_error = 'mention_target_deleted',
+			    claimed_at = NULL, lease_until = NULL, claim_token = NULL
+			WHERE target_kind = 'agent' AND status IN ('pending', 'processing')
+			  AND comment_id IN (SELECT id FROM issue_comments WHERE issue_id = ?)
+		`, id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE app_metadata SET value=json_set(value,'$.cancelled',json('true')) WHERE key GLOB ?`, issueWorkPrefix+id+":*"); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM app_metadata WHERE key GLOB ?`, issueWorkPendingPrefix+id+":*"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_metadata WHERE key = ?`, issueRollbackNoticeKey(id)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_metadata WHERE key IN (SELECT 'comment_plan_mode:' || id FROM issue_comments WHERE issue_id = ?)`, id); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -271,7 +308,10 @@ func (s *SQLite) DeleteIssue(ctx context.Context, userID, id string, expectedVer
 	if getErr != nil {
 		return getErr
 	}
-	return versionConflict(current.Version)
+	if current.Version != expectedVersion {
+		return versionConflict(current.Version)
+	}
+	return domain.Conflict("issue_active", "任务仍有活动运行或未结束目标，请先停止运行或取消目标", nil)
 }
 
 // --- Issue comments / mentions / revisions ---
@@ -491,6 +531,11 @@ func createSQLiteIssueCommentTx(ctx context.Context, tx *sql.Tx, userID string, 
 	if err != nil {
 		return domain.IssueComment{}, err
 	}
+	if input.PlanMode {
+		if err := setSQLiteCommentPlanModeExec(ctx, tx, item.ID, true); err != nil {
+			return domain.IssueComment{}, err
+		}
+	}
 	for _, agentID := range mentionedAgentIDs {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO issue_comment_mentions (
@@ -629,7 +674,20 @@ func (s *SQLite) UpdateIssueComment(ctx context.Context, userID, id string, expe
 		          body, COALESCE(run_id, ''), status, edited_at
 	`, item.Body, item.Status, boolInt(bodyChanged), now, now, id, expectedVersion, userID), &updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return domain.IssueComment{}, versionConflict(item.Version)
+		var current domain.IssueComment
+		lookupErr := scanSQLiteIssueComment(tx.QueryRowContext(ctx, sqliteIssueCommentSelect+sqliteIssueCommentOwnership+`
+			WHERE comments.id = ? AND owning_computer.user_id = ?
+			  AND comments.deleted_at IS NULL AND owning_issue.deleted_at IS NULL
+			  AND owning_project.deleted_at IS NULL AND owning_computer.deleted_at IS NULL
+			  AND owning_user.deleted_at IS NULL
+		`, id, userID), &current)
+		if errors.Is(lookupErr, sql.ErrNoRows) {
+			return domain.IssueComment{}, domain.NotFound("评论", id)
+		}
+		if lookupErr != nil {
+			return domain.IssueComment{}, lookupErr
+		}
+		return domain.IssueComment{}, versionConflict(current.Version)
 	}
 	if err != nil {
 		return domain.IssueComment{}, err
@@ -702,6 +760,9 @@ func (s *SQLite) DeleteIssueComment(ctx context.Context, userID, id string, expe
 		return err
 	}
 	if err := cancelSQLiteCommentWorkItemsTx(ctx, tx, id, true); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM app_metadata WHERE key = ?`, commentPlanModeKey(id)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1052,6 +1113,74 @@ func (s *SQLite) UpdateIssueAgentInstance(ctx context.Context, userID, id string
 		return domain.IssueAgentInstance{}, versionConflict(current.Version)
 	}
 	return s.getIssueAgentInstanceByID(ctx, userID, id)
+}
+
+// ResumeIssueAgentInstance transitions a paused instance back to idle only when
+// it has no active run and is not controlled by an active or paused Goal.
+func (s *SQLite) ResumeIssueAgentInstance(ctx context.Context, userID, issueID, id string, expectedVersion int64) (domain.IssueAgentInstance, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var item domain.IssueAgentInstance
+	err = scanSQLiteIssueAgentInstance(tx.QueryRowContext(ctx, sqliteIssueAgentInstanceSelect+sqliteIssueAgentInstanceOwnership+`
+		WHERE instances.id = ? AND owning_computer.user_id = ?
+		  AND instances.deleted_at IS NULL AND owning_issue.deleted_at IS NULL
+		  AND owning_project.deleted_at IS NULL AND owning_computer.deleted_at IS NULL
+		  AND owning_user.deleted_at IS NULL
+	`, id, userID), &item)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && item.IssueID != issueID) {
+		return domain.IssueAgentInstance{}, domain.NotFound("任务 Agent 会话", id)
+	}
+	if err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	if item.Version != expectedVersion {
+		return domain.IssueAgentInstance{}, versionConflict(item.Version)
+	}
+	if item.Status != domain.AgentInstancePaused {
+		return domain.IssueAgentInstance{}, domain.Conflict("instance_not_paused", "Agent 会话当前未处于暂停状态", map[string]any{"status": item.Status})
+	}
+	var activeRuns int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(1) FROM runs
+		WHERE issue_agent_instance_id = ? AND deleted_at IS NULL
+		  AND status IN ('queued','starting','running','waiting_approval','cancelling')
+	`, id).Scan(&activeRuns); err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	if activeRuns > 0 {
+		return domain.IssueAgentInstance{}, domain.Conflict("instance_busy", "请等待当前运行结束后再恢复会话", nil)
+	}
+	var activeGoals int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(1) FROM issue_agent_goals
+		WHERE issue_agent_instance_id = ? AND status IN ('active','paused')
+	`, id).Scan(&activeGoals); err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	if activeGoals > 0 {
+		return domain.IssueAgentInstance{}, domain.Conflict("goal_controls_instance", "该会话由目标控制，请通过目标恢复", nil)
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE issue_agent_instances
+		SET status = 'idle', version = version + 1, updated_at = ?
+		WHERE id = ? AND version = ? AND status = 'paused' AND deleted_at IS NULL
+	`, sqliteTimeValue(time.Now()), id, expectedVersion)
+	if err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	if rows, _ := result.RowsAffected(); rows != 1 {
+		return domain.IssueAgentInstance{}, versionConflict(item.Version)
+	}
+	if err := scanSQLiteIssueAgentInstance(tx.QueryRowContext(ctx, sqliteIssueAgentInstanceSelect+` WHERE instances.id = ?`, id), &item); err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.IssueAgentInstance{}, err
+	}
+	return item, nil
 }
 
 func (s *SQLite) getIssueAgentInstanceByID(ctx context.Context, userID, id string) (domain.IssueAgentInstance, error) {

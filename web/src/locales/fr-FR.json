@@ -17,7 +17,9 @@
     "darkMode": "Mode sombre",
     "lightMode": "Mode clair",
     "confirmDelete": "Supprimer ? Cette action est irréversible.",
-    "unsavedChanges": "Des modifications ne sont pas enregistrées. Quitter quand même ?"
+    "unsavedChanges": "Des modifications ne sont pas enregistrées. Quitter quand même ?",
+    "error": "Erreur",
+    "empty": "Vide"
   },
   "status": {
     "idle": "Idée",
@@ -125,7 +127,8 @@
     "recentActivity": "Mises à jour récentes",
     "title": "Vue d’ensemble",
     "noProjectNote": "Aucune note de projet",
-    "newIssue": "Nouvelle tâche"
+    "newIssue": "Nouvelle tâche",
+    "openTasks": "Tâches ouvertes"
   },
   "resources": {
     "notFound": "Cette ressource est introuvable dans ce projet",
@@ -141,6 +144,8 @@
     "path": "Voie",
     "status": "État",
     "updatedAt": "Mise à jour",
+    "browse": "Parcourir",
+    "operations": "Actions",
     "open": "Ouvrir",
     "openWith": "Ouvrir le répertoire de code",
     "openCodeDirectory": "Ouvrez le répertoire de code avec une application locale",
@@ -532,7 +537,41 @@
     "computerUseInstalled": "open-computer-use {{version}} installé",
     "computerUseInstallHint": "Installez-le ci-dessus s'il est absent ; open-computer-use demandera ensuite l'accès Accessibilité et Enregistrement de l'écran.",
     "computerUseInstalling": "Installation…",
-    "computerUseNotInstalled": "open-computer-use n'est pas installé"
+    "computerUseNotInstalled": "open-computer-use n'est pas installé",
+    "approvalMode": "Approbation des commandes et outils",
+    "approvalModeHint": "Définit si les agents demandent validation avant d’exécuter des commandes ou modifier des fichiers",
+    "approvalFullAccess": "Accès complet (par défaut)",
+    "approvalAutoEdits": "Modifications auto, commandes approuvées",
+    "approvalSupervised": "Supervisé (approuver modifications et commandes)",
+    "relayTab": "Relais E2E",
+    "relayTitle": "Relais chiffré de bout en bout (accès distant)",
+    "relayDesc": "Exposez votre Teamva local via un relais aveugle Rust auto-hébergé (relay/). Le chiffrement E2E (X25519 + PSK + AES-256-GCM) n'est déchiffré qu'entre votre client et l'hôte.",
+    "relayStatusLabel": "État : ",
+    "relayStatusConnected": "Connecté",
+    "relayStatusReconnecting": "Reconnexion…",
+    "relayStatusDisabled": "Désactivé",
+    "relayEnableToggle": "Activer le relais chiffré E2E",
+    "relayUrl": "URL publique du relais",
+    "relayUrlHint": "Prend en charge wss://, ws://, https:// ou http://",
+    "relayTunnelId": "ID de tunnel",
+    "relayTunnelIdHint": "4 à 64 caractères : lettres, chiffres, - ou _",
+    "relayHostToken": "Jeton d'enregistrement hôte (optionnel)",
+    "relayHostTokenHint": "Requis uniquement si le relais utilise --token ; laisser vide pour conserver",
+    "relayPassphrase": "Phrase secrète d'appairage E2E",
+    "relayPassphraseHint": "Au moins 8 caractères ; stockée localement (0600) et jamais envoyée au relais",
+    "relayKeepSecret": "Configuré ; laisser vide pour conserver",
+    "relaySave": "Enregistrer le relais",
+    "relaySavedEnabled": "Enregistré et tunnel relais E2E démarré",
+    "relaySavedDisabled": "Relais E2E désactivé",
+    "relayClientCmdTitle": "Commande proxy client natif (immunisée contre les MITM par CA malveillante)",
+    "relayBrowserUrlTitle": "URL navigateur directe (nécessite --web-dir sur le relais)",
+    "relayCopy": "Copier",
+    "relayCopied": "Copié",
+    "relayConnectTitle": "Se connecter via le relais chiffré E2E",
+    "relayConnectDesc": "Établit un tunnel WebCrypto chiffré de bout en bout (X25519 + PSK + AES-256-GCM) directement avec votre hôte Teamva local.",
+    "relayConnectAction": "Connecter et ouvrir l'espace de travail",
+    "relayConnecting": "Authentification…",
+    "relayMissingFields": "Veuillez renseigner l'URL du relais, l'ID de tunnel et la phrase secrète"
   },
   "logs": {
     "title": "Journaux",
@@ -556,6 +595,20 @@
   "audit": {
     "user": {
       "preferences_updated": "Mise à jour des préférences des utilisateurs"
+    },
+    "programming_tool": {
+      "executable_updated": "Chemin de l’exécutable de l’outil mis à jour"
+    },
+    "relay": {
+      "updated": "Paramètres du relais E2E mis à jour"
+    },
+    "git": {
+      "committed": "Modifications Git validées",
+      "worktree_merged": "Branche isolée de la tâche fusionnée",
+      "pr_created": "Pull request créée"
+    },
+    "checkpoint": {
+      "rolled_back": "Point de contrôle restauré"
     }
   },
   "errors": {
@@ -644,10 +697,10 @@
     "disabled": "Handicapé",
     "edit": "Modifier",
     "deleteAgent": "Supprimer l' agent",
-    "deleteConfirm": "Supprimer l'agent « {nom} » ?",
+    "deleteConfirm": "Supprimer l'agent « {{name}} » ?",
     "needComputerTitle": "Sélectionner un ordinateur",
-    "permissionProvider": "Suivre le fournisseur",
-    "permissionModeHint": "Les approbations d'outils suivent la politique native Codex / OpenCode : les commandes autorisées par le fournisseur fonctionnent directement, et une tâche ne demande que lorsque le fournisseur le fait.",
+    "permissionProvider": "Suit le mode d'approbation global",
+    "permissionModeHint": "Codex, OpenCode et Antigravity suivent le mode d'approbation global défini dans la barre supérieure ou les paramètres ; les actions sensibles demandent confirmation dans la tâche.",
     "softwareLockedHint": "Non modifiable après création ; créez un nouvel Agent pour changer de logiciel.",
     "unsaved": "Modifications non enregistrées"
   },
@@ -683,6 +736,8 @@
     "supportedList": "Outils de codage pris en charge",
     "codexDesc": "Agent de codage local OpenAI",
     "openCodeDesc": "Agent de codage local open source avec runtime intégré",
+    "antigravityDesc": "Agent de codage local de Google DeepMind (Antigravity CLI)",
+    "piDesc": "Agent de codage terminal léger et open source (Pi CLI)",
     "columns": {
       "tool": "Outil de codage",
       "status": "État / connexion",
@@ -730,6 +785,20 @@
         "health": "Vérifier l’état du service OpenCode",
         "authentication": "Vérifier les connexions Provider",
         "models": "Lister les modèles disponibles"
+      },
+      "antigravity": {
+        "executable": "Trouver l’exécutable Antigravity CLI",
+        "version": "Lire la version d’Antigravity",
+        "server": "Vérifier le service ACP Antigravity",
+        "authentication": "Vérifier la connexion Antigravity",
+        "models": "Lister les modèles disponibles"
+      },
+      "pi": {
+        "executable": "Trouver l’exécutable Pi",
+        "version": "Lire la version de Pi",
+        "server": "Vérifier l’environnement RPC Pi",
+        "authentication": "Vérifier les identifiants du fournisseur",
+        "models": "Lister les modèles disponibles"
       }
     },
     "runtimeTitle": "Runtimes des outils de codage",
@@ -749,6 +818,9 @@
     "executableUnavailable": "Ce runtime ne prend pas en charge les chemins d’exécutable personnalisés."
   },
   "issues": {
+    "waitingApproval": "En attente d’approbation",
+    "toolArgs": "Paramètres",
+    "toolOutput": "Résultat",
     "draftAttachmentsLimit": "Le quota d’images des brouillons est atteint. Supprimez des images non envoyées dans d’autres sessions, puis réessayez.",
     "noPendingApprovals": "Aucune approbation en attente",
     "summaryMissing": "L’Agent n’a pas publié de résumé public. Ouvrez la session pour consulter le résultat.",
@@ -761,11 +833,11 @@
     "titleField": "Titre",
     "editTitle": "Modifier le titre de la tâche",
     "descriptionField": "Désignation des marchandises",
-    "createWorktree": "Conseil d'arbre de travail Git",
-    "worktreeDesc": "Lorsque coché, les agents sont invités à créer un worktree Git dédié avant de toucher la repo et de rapporter son chemin dans un commentaire.",
-    "worktreeHint": "Le projet dispose d'un répertoire de code Git ; un indice Worktree est disponible",
+    "createWorktree": "Utiliser une branche Git isolée (Worktree)",
+    "worktreeDesc": "Crée automatiquement un répertoire Git worktree dédié à cette tâche pour travailler en parallèle sans conflit, puis fusionner ou créer une PR.",
+    "worktreeHint": "Dépôt Git détecté — branche worktree isolée disponible",
     "worktreeDisabledHint": "Bind au moins un répertoire de code Git pour activer cette",
-    "worktreeEnabled": "L'indice Git Worktree est activé",
+    "worktreeEnabled": "Branche Git isolée",
     "count": "Tâches {{count}}",
     "listLabel": "Liste des tâches",
     "noIssues": "Pas encore de tâches",

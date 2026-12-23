@@ -18,12 +18,21 @@
 
       </script>
 
-<Modal {title} {description} onClose={() => { if (!busy) onCancel(); }}>
+<Modal
+  {title}
+  {description}
+  maxWidth={440}
+  closeDisabled={busy}
+  initialFocus="[data-confirm-cancel]"
+  onClose={() => { if (!busy) onCancel(); }}
+>
   {#if error}<ErrorNotice {error} />{/if}
-  <fieldset disabled={busy} class="flex justify-end gap-2 disabled:opacity-60">
-    <Button type="button" onclick={onCancel}>{t("common.cancel")}</Button>
-    <Button variant={danger ? "danger" : "primary"} type="button" onclick={onConfirm}>
-      {confirmLabel}
-    </Button>
-  </fieldset>
+  {#snippet footer()}
+    <div class="flex justify-end gap-2">
+      <Button type="button" data-confirm-cancel disabled={busy} onclick={onCancel}>{t("common.cancel")}</Button>
+      <Button variant={danger ? "danger" : "primary"} type="button" loading={busy} onclick={onConfirm}>
+        {confirmLabel}
+      </Button>
+    </div>
+  {/snippet}
 </Modal>

@@ -382,7 +382,11 @@ func (s *Service) listRepositories(ctx context.Context, request nodeprotocol.Git
 			return existing, nil
 		}
 		s.mu.Unlock()
-		discovered, discoverErr := s.discover(ctx, request.ProjectID, request.Resources, resourceHash)
+		flightCtx, cancelFlight := context.WithTimeout(context.WithoutCancel(ctx), projectDiscoveryTimeout)
+		stopCancel := context.AfterFunc(s.ctx, cancelFlight)
+		discovered, discoverErr := s.discover(flightCtx, request.ProjectID, request.Resources, resourceHash)
+		stopCancel()
+		cancelFlight()
 		if discoverErr != nil {
 			return nil, discoverErr
 		}
@@ -526,7 +530,11 @@ func (s *Service) ListChanges(ctx context.Context, request nodeprotocol.GitChang
 			return cached, nil
 		}
 		s.mu.Unlock()
-		changes, branch, fingerprint, readErr := s.readChanges(ctx, repository, request.Area, prefix, request.ExpandUntracked)
+		flightCtx, cancelFlight := context.WithTimeout(context.WithoutCancel(ctx), gitCommandTimeout)
+		stopCancel := context.AfterFunc(s.ctx, cancelFlight)
+		changes, branch, fingerprint, readErr := s.readChanges(flightCtx, repository, request.Area, prefix, request.ExpandUntracked)
+		stopCancel()
+		cancelFlight()
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -1327,13 +1335,40 @@ func (s *Service) coalesceSubscriberLocked(subscriber *eventSubscriber, newest n
 				coalesced[queued.RepositoryID] = queued
 			}
 		default:
-			keys := make([]string, 0, len(coalesced))
-			for repositoryID := range coalesced {
-				keys = append(keys, repositoryID)
+			capacity := cap(subscriber.channel)
+			if capacity <= 0 {
+				return
 			}
-			sort.Strings(keys)
-			for _, repositoryID := range keys {
-				subscriber.channel <- coalesced[repositoryID]
+			events := make([]nodeprotocol.GitEvent, 0, len(coalesced))
+			for _, event := range coalesced {
+				events = append(events, event)
+			}
+			if len(events) > capacity {
+				// Drop the oldest events when more than cap(channel) distinct
+				// repositories overflow a slow subscriber so we never block on
+				// subscriber.channel while holding s.mu.
+				sort.Slice(events, func(i, j int) bool {
+					if events[i].RepositoryID == newest.RepositoryID && events[j].RepositoryID != newest.RepositoryID {
+						return true
+					}
+					if events[j].RepositoryID == newest.RepositoryID && events[i].RepositoryID != newest.RepositoryID {
+						return false
+					}
+					if events[i].Generation != events[j].Generation {
+						return events[i].Generation > events[j].Generation
+					}
+					return events[i].RepositoryID < events[j].RepositoryID
+				})
+				events = events[:capacity]
+			}
+			sort.Slice(events, func(i, j int) bool {
+				return events[i].RepositoryID < events[j].RepositoryID
+			})
+			for _, event := range events {
+				select {
+				case subscriber.channel <- event:
+				default:
+				}
 			}
 			return
 		}
@@ -1342,6 +1377,10 @@ func (s *Service) coalesceSubscriberLocked(subscriber *eventSubscriber, newest n
 
 func (s *Service) singleflight(ctx context.Context, key string, function func() (any, error)) (any, error) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, gitError("runtime_closed", "Git 读取服务已关闭", false)
+	}
 	if existing := s.flights[key]; existing != nil {
 		s.mu.Unlock()
 		select {
@@ -1359,13 +1398,33 @@ func (s *Service) singleflight(ctx context.Context, key string, function func() 
 	}
 	call := &flight{done: make(chan struct{})}
 	s.flights[key] = call
+	s.wg.Add(1)
 	s.mu.Unlock()
-	call.value, call.err = function()
-	s.mu.Lock()
-	delete(s.flights, key)
-	close(call.done)
-	s.mu.Unlock()
-	return call.value, call.err
+
+	go func() {
+		defer s.wg.Done()
+		completed := false
+		defer func() {
+			if r := recover(); r != nil || !completed {
+				call.err = gitError("git_unavailable", "Git 读取任务异常中止", true)
+			}
+			s.mu.Lock()
+			delete(s.flights, key)
+			close(call.done)
+			s.mu.Unlock()
+		}()
+		call.value, call.err = function()
+		completed = true
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.ctx.Done():
+		return nil, gitError("runtime_closed", "Git 读取服务已关闭", false)
+	case <-call.done:
+		return call.value, call.err
+	}
 }
 
 func (s *Service) opaqueID(prefix string, values ...string) string {

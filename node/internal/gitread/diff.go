@@ -297,30 +297,30 @@ func validatePatchPaths(patch []byte, repository *repository, expected map[strin
 			inHunk = true
 			continue
 		}
-		text := string(line)
+		text := strings.TrimSuffix(string(line), "\r")
 		switch {
 		case strings.HasPrefix(text, "diff --git "):
 			inHunk = false
-			left, rest, ok := consumeQuotedGitToken(strings.TrimPrefix(text, "diff --git "))
-			if !ok {
-				return unauthorizedPatchError()
-			}
-			right, trailing, ok := consumeQuotedGitToken(rest)
-			if !ok || strings.TrimSpace(trailing) != "" ||
+			left, right, ok := parseDiffGitHeaderPaths(strings.TrimPrefix(text, "diff --git "), patch)
+			if !ok ||
 				!authorizedPatchPath(repository, expected, left, true) ||
 				!authorizedPatchPath(repository, expected, right, true) {
 				return unauthorizedPatchError()
 			}
 		case strings.HasPrefix(text, "diff --cc ") || strings.HasPrefix(text, "diff --combined "):
 			inHunk = false
-			value := strings.TrimPrefix(strings.TrimPrefix(text, "diff --cc "), "diff --combined ")
+			var value string
+			if strings.HasPrefix(text, "diff --cc ") {
+				value = strings.TrimPrefix(text, "diff --cc ")
+			} else {
+				value = strings.TrimPrefix(text, "diff --combined ")
+			}
 			decoded, ok := decodeWholeGitPath(value)
 			if !ok || !authorizedPatchPath(repository, expected, decoded, false) {
 				return unauthorizedPatchError()
 			}
 		case !inHunk && (strings.HasPrefix(text, "--- ") || strings.HasPrefix(text, "+++ ")):
-			value := strings.TrimSpace(text[4:])
-			decoded, ok := decodeWholeGitPath(value)
+			decoded, ok := decodePatchEndpointPath(text[4:])
 			if !ok || !authorizedPatchPath(repository, expected, decoded, true) {
 				return unauthorizedPatchError()
 			}
@@ -367,15 +367,175 @@ func consumeQuotedGitToken(value string) (string, string, bool) {
 }
 
 func decodeWholeGitPath(value string) (string, bool) {
-	value = strings.TrimSpace(value)
-	if value == "" {
+	value = strings.TrimSuffix(value, "\r")
+	if strings.TrimSpace(value) == "" {
 		return "", false
 	}
-	if value[0] != '"' {
-		return value, true
+	trimmedLeft := strings.TrimLeft(value, " ")
+	if trimmedLeft != "" && trimmedLeft[0] == '"' {
+		decoded, rest, ok := consumeQuotedGitToken(trimmedLeft)
+		return decoded, ok && strings.TrimSpace(rest) == ""
 	}
-	decoded, rest, ok := consumeQuotedGitToken(value)
-	return decoded, ok && strings.TrimSpace(rest) == ""
+	return value, true
+}
+
+func decodePatchEndpointPath(value string) (string, bool) {
+	value = strings.TrimSuffix(value, "\r")
+	if strings.TrimSpace(value) == "" {
+		return "", false
+	}
+	trimmedLeft := strings.TrimLeft(value, " ")
+	if trimmedLeft != "" && trimmedLeft[0] == '"' {
+		decoded, rest, ok := consumeQuotedGitToken(trimmedLeft)
+		if !ok {
+			return "", false
+		}
+		if rest != "" && rest[0] != '\t' && strings.TrimSpace(rest) != "" {
+			return "", false
+		}
+		return decoded, true
+	}
+	if tab := strings.IndexByte(value, '\t'); tab >= 0 {
+		value = value[:tab]
+	}
+	if strings.TrimSpace(value) == "" {
+		return "", false
+	}
+	return value, true
+}
+
+func hasGitDiffABPrefix(left, right string) bool {
+	return strings.HasPrefix(filepath.ToSlash(left), "a/") && strings.HasPrefix(filepath.ToSlash(right), "b/")
+}
+
+// parseDiffGitHeaderPaths parses `<left> <right>` from a `diff --git ` header,
+// supporting quoted C-escaped tokens as well as unquoted paths containing ASCII
+// spaces (including renames and paths containing ` b/`).
+func parseDiffGitHeaderPaths(rest string, remainingPatch []byte) (string, string, bool) {
+	rest = strings.TrimSuffix(rest, "\r")
+	rest = strings.TrimLeft(rest, " ")
+	if rest == "" {
+		return "", "", false
+	}
+	if rest[0] == '"' {
+		left, afterLeft, ok := consumeQuotedGitToken(rest)
+		if !ok || afterLeft == "" || afterLeft[0] != ' ' {
+			return "", "", false
+		}
+		rightRaw := afterLeft[1:]
+		if rightRaw == "" {
+			return "", "", false
+		}
+		if rightRaw[0] == '"' {
+			right, trailing, ok := consumeQuotedGitToken(rightRaw)
+			if !ok || strings.TrimSpace(trailing) != "" || !hasGitDiffABPrefix(left, right) {
+				return "", "", false
+			}
+			return left, right, true
+		}
+		if !hasGitDiffABPrefix(left, rightRaw) {
+			return "", "", false
+		}
+		return left, rightRaw, true
+	}
+	if !strings.HasPrefix(rest, "a/") {
+		return "", "", false
+	}
+	// Git always C-quotes any path containing `"`, so ` "` after an unquoted
+	// `a/...` path unambiguously starts a quoted `b/...` path.
+	if quoteIdx := strings.Index(rest, ` "`); quoteIdx >= 0 {
+		left := rest[:quoteIdx]
+		right, trailing, ok := consumeQuotedGitToken(rest[quoteIdx+1:])
+		if !ok || strings.TrimSpace(trailing) != "" || !hasGitDiffABPrefix(left, right) {
+			return "", "", false
+		}
+		return left, right, true
+	}
+
+	type pair struct{ left, right string }
+	var candidates []pair
+	for offset := 2; offset < len(rest); {
+		rel := strings.Index(rest[offset:], " b/")
+		if rel < 0 {
+			break
+		}
+		idx := offset + rel
+		left, right := rest[:idx], rest[idx+1:]
+		if hasGitDiffABPrefix(left, right) && len(left) > 2 && len(right) > 2 {
+			candidates = append(candidates, pair{left: left, right: right})
+		}
+		offset = idx + 3
+	}
+	if len(candidates) == 0 {
+		return "", "", false
+	}
+	if len(candidates) == 1 {
+		return candidates[0].left, candidates[0].right, true
+	}
+	hintOld, hintNew := peekDiffSectionPathHints(remainingPatch)
+	if hintOld != "" || hintNew != "" {
+		for _, c := range candidates {
+			if (hintOld == "" || c.left == "a/"+hintOld) && (hintNew == "" || c.right == "b/"+hintNew) {
+				return c.left, c.right, true
+			}
+		}
+	}
+	for _, c := range candidates {
+		if c.left[2:] == c.right[2:] {
+			return c.left, c.right, true
+		}
+	}
+	return candidates[0].left, candidates[0].right, true
+}
+
+func peekDiffSectionPathHints(remaining []byte) (oldRel, newRel string) {
+	for len(remaining) > 0 {
+		end := bytes.IndexByte(remaining, '\n')
+		line := remaining
+		if end >= 0 {
+			line = remaining[:end]
+			remaining = remaining[end+1:]
+		} else {
+			remaining = nil
+		}
+		if bytes.HasPrefix(line, []byte("diff --")) || bytes.HasPrefix(line, []byte("@@")) {
+			break
+		}
+		text := strings.TrimSuffix(string(line), "\r")
+		switch {
+		case strings.HasPrefix(text, "rename from "):
+			if p, ok := decodeWholeGitPath(strings.TrimPrefix(text, "rename from ")); ok {
+				oldRel = filepath.ToSlash(p)
+			}
+		case strings.HasPrefix(text, "copy from "):
+			if p, ok := decodeWholeGitPath(strings.TrimPrefix(text, "copy from ")); ok {
+				oldRel = filepath.ToSlash(p)
+			}
+		case strings.HasPrefix(text, "rename to "):
+			if p, ok := decodeWholeGitPath(strings.TrimPrefix(text, "rename to ")); ok {
+				newRel = filepath.ToSlash(p)
+			}
+		case strings.HasPrefix(text, "copy to "):
+			if p, ok := decodeWholeGitPath(strings.TrimPrefix(text, "copy to ")); ok {
+				newRel = filepath.ToSlash(p)
+			}
+		case oldRel == "" && strings.HasPrefix(text, "--- "):
+			if p, ok := decodePatchEndpointPath(text[4:]); ok && p != "/dev/null" && p != os.DevNull {
+				p = filepath.ToSlash(p)
+				if strings.HasPrefix(p, "a/") {
+					oldRel = p[2:]
+				}
+			}
+		case newRel == "" && strings.HasPrefix(text, "+++ "):
+			if p, ok := decodePatchEndpointPath(text[4:]); ok && p != "/dev/null" && p != os.DevNull {
+				p = filepath.ToSlash(p)
+				if strings.HasPrefix(p, "b/") {
+					newRel = p[2:]
+				}
+			}
+		}
+	}
+	return oldRel, newRel
 }
 
 func authorizedPatchPath(repository *repository, expected map[string]struct{}, value string, prefixed bool) bool {

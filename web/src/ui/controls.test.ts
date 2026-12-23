@@ -94,32 +94,39 @@ describe("shared form primitives", () => {
     expect(state().iso).toBe("");
   });
 
-  it("limits model chips while retaining an off-page selected model and all suggestions", async () => {
+  it("limits model chips while retaining an off-page selected model and all custom listbox options", async () => {
     render(ControlsTestHost);
     const more = screen.getByRole("button", { name: t("controls.modelShowMore", { count: 40 }) });
     expect(screen.queryByRole("button", { name: "model-39" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "model-20" })).toBeInTheDocument();
-    expect(document.querySelectorAll("datalist option")).toHaveLength(40);
-    await fireEvent.click(more);
-    await fireEvent.click(screen.getByRole("button", { name: "model-39" }));
+    expect(document.querySelectorAll("datalist")).toHaveLength(0);
+    // Clicking the trigger opens a custom listbox with ALL 40 models even when one is already selected.
+    await fireEvent.click(screen.getByRole("button", { name: t("controls.chooseModel") }));
+    const listbox = screen.getByRole("listbox");
+    expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(40);
+    await fireEvent.click(screen.getByRole("option", { name: "model-39" }));
     expect(state().model).toBe("model-39");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    await fireEvent.click(more);
     await fireEvent.click(screen.getByRole("button", { name: t("controls.modelShowLess") }));
     expect(screen.getByRole("button", { name: "model-39" })).toBeInTheDocument();
   });
 
-  it.each([false, true])("opens model suggestions without submitting the parent form (picker throws: %s)", async (throws) => {
+  it("opens custom model listbox without submitting the parent form", async () => {
     render(ControlsTestHost);
     const input = screen.getByRole("combobox", { name: "Model selection" });
-    const showPicker = vi.fn(() => { if (throws) throw new DOMException("Unsupported picker", "NotSupportedError"); });
-    Object.defineProperty(input, "showPicker", { configurable: true, value: showPicker });
     const trigger = screen.getByRole("button", { name: t("controls.chooseModel") });
     expect(trigger).toHaveAttribute("type", "button");
     expect(trigger.closest("form")).toBe(screen.getByRole("form", { name: "Primitive form" }));
-    expect(trigger).toHaveAttribute("aria-controls", input.getAttribute("list"));
+    expect(input.getAttribute("list")).toBeNull();
     await fireEvent.click(trigger);
-    expect(showPicker).toHaveBeenCalledOnce();
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    expect(trigger).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
     expect(input).toHaveFocus();
     expect(state()).toMatchObject({ model: "model-20", submissions: 0 });
+    // Escape closes the dropdown cleanly.
+    await fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     // The parent really is submittable; do not mask the button's native default.
     await fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     expect(state().submissions).toBe(1);
@@ -135,5 +142,13 @@ describe("date conversion", () => {
   it("handles empty/invalid fields without RangeError or fabricated dates", () => {
     expect(toLocalDateTime("")).toBe(""); expect(toLocalDateTime("not-a-time")).toBe("");
     expect(fromLocalDateTime("")).toBe(""); expect(fromLocalDateTime("not-a-time")).toBe("");
+  });
+  it("pads years below 1000 to 4 digits so partial year typing never wipes DatePicker values", () => {
+    const earlyYear = new Date(0);
+    earlyYear.setFullYear(2, 5, 15);
+    earlyYear.setHours(9, 30, 0, 0);
+    const local = toLocalDateTime(earlyYear.toISOString());
+    expect(local).toBe("0002-06-15T09:30");
+    expect(new Date(fromLocalDateTime(local)).getTime()).toBe(earlyYear.getTime());
   });
 });

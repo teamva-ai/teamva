@@ -37,7 +37,7 @@ func (f *fakeRepository) GetRun(_ context.Context, _ string, id string) (domain.
 	return domain.Run{}, errors.New("run not found")
 }
 
-func (f *fakeRepository) ExecuteWorkReadTool(context.Context, string, string, map[string]any) (map[string]any, error) {
+func (f *fakeRepository) ExecuteWorkReadTool(context.Context, string, string, map[string]any, ...string) (map[string]any, error) {
 	return nil, errors.New("unexpected assistant query in issue tool test")
 }
 

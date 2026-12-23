@@ -38,7 +38,7 @@ type sandboxBoundDirectories struct {
 	objects  string
 }
 
-func bindSandboxHandles(ctx context.Context, files []*os.File, objectSnapshot string, budget *sandboxBudget) (sandboxBoundDirectories, error) {
+func bindSandboxHandles(ctx context.Context, files []*os.File, _ string, budget *sandboxBudget) (sandboxBoundDirectories, error) {
 	if len(files) != 4 {
 		return sandboxBoundDirectories{}, errors.New("invalid Git sandbox descriptor set")
 	}
@@ -46,10 +46,14 @@ func bindSandboxHandles(ctx context.Context, files []*os.File, objectSnapshot st
 	if err != nil {
 		return sandboxBoundDirectories{}, err
 	}
-	if err := cloneDarwinObjectDirectory(ctx, files[1], objectSnapshot, budget); err != nil {
+	objects, err := darwinVnodePath(files[1])
+	if err != nil {
 		return sandboxBoundDirectories{}, err
 	}
-	return sandboxBoundDirectories{workTree: root, objects: objectSnapshot}, nil
+	if err := validateDarwinObjectDirectory(ctx, files[1], budget); err != nil {
+		return sandboxBoundDirectories{}, err
+	}
+	return sandboxBoundDirectories{workTree: root, objects: objects}, nil
 }
 
 func darwinVnodePath(file *os.File) (string, error) {
@@ -69,22 +73,31 @@ func darwinVnodePath(file *os.File) (string, error) {
 	return path, nil
 }
 
-func cloneDarwinObjectDirectory(ctx context.Context, source *os.File, destination string, budget *sandboxBudget) error {
-	if err := os.MkdirAll(destination, 0o700); err != nil {
+func validateDarwinObjectDirectory(ctx context.Context, source *os.File, budget *sandboxBudget) error {
+	rootFD, err := unix.Openat(int(source.Fd()), ".",
+		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
 		return err
 	}
-	type queuedDirectory struct {
-		source      *os.File
-		destination string
+	root := os.NewFile(uintptr(rootFD), "git-object-root")
+	if root == nil {
+		unix.Close(rootFD)
+		return errors.New("Git object root handle is unavailable")
 	}
-	queue := []queuedDirectory{{source: source, destination: destination}}
+	defer root.Close()
+
+	type queuedDirectory struct {
+		source   *os.File
+		relative string
+	}
+	queue := []queuedDirectory{{source: root}}
 	var active *os.File
 	defer func() {
-		if active != nil && active != source {
+		if active != nil && active != root {
 			_ = active.Close()
 		}
 		for _, item := range queue {
-			if item.source != source {
+			if item.source != root {
 				_ = item.source.Close()
 			}
 		}
@@ -103,10 +116,17 @@ func cloneDarwinObjectDirectory(ctx context.Context, source *os.File, destinatio
 					return gitError("git_metadata_too_large", "Git 对象数量超过安全快照预算", false)
 				}
 				name := entry.Name()
-				destinationPath := filepath.Join(item.destination, name)
 				var stat unix.Stat_t
 				if statErr := unix.Fstatat(int(item.source.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); statErr != nil {
 					return statErr
+				}
+				relative := name
+				if item.relative != "" {
+					relative = item.relative + "/" + name
+				}
+				parentBase := filepath.Base(filepath.Dir(relative))
+				if parentBase == "info" && (name == "alternates" || name == "http-alternates") {
+					return gitError("git_unsupported", "包含对象 alternates 的仓库暂不支持安全读取", false)
 				}
 				mode := stat.Mode & unix.S_IFMT
 				switch mode {
@@ -120,47 +140,19 @@ func cloneDarwinObjectDirectory(ctx context.Context, source *os.File, destinatio
 					if statErr := unix.Fstat(fd, &opened); statErr != nil || opened.Mode&unix.S_IFMT != unix.S_IFDIR ||
 						opened.Dev != stat.Dev || opened.Ino != stat.Ino {
 						unix.Close(fd)
-						return gitError("snapshot_expired", "Git 对象目录在快照期间被替换", true)
-					}
-					if mkdirErr := os.Mkdir(destinationPath, 0o700); mkdirErr != nil {
-						unix.Close(fd)
-						return mkdirErr
+						return gitError("snapshot_expired", "Git 对象目录在读取期间被替换", true)
 					}
 					directory := os.NewFile(uintptr(fd), "git-object-directory")
 					if directory == nil {
 						unix.Close(fd)
 						return errors.New("Git object directory handle is unavailable")
 					}
-					queue = append(queue, queuedDirectory{source: directory, destination: destinationPath})
+					queue = append(queue, queuedDirectory{source: directory, relative: relative})
 					budget.files++
 				case unix.S_IFREG:
-					fd, openErr := unix.Openat(int(item.source.Fd()), name,
-						unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-					if openErr != nil {
-						return openErr
-					}
-					var pinned unix.Stat_t
-					if statErr := unix.Fstat(fd, &pinned); statErr != nil || pinned.Mode&unix.S_IFMT != unix.S_IFREG ||
-						pinned.Dev != stat.Dev || pinned.Ino != stat.Ino {
-						unix.Close(fd)
-						return gitError("snapshot_expired", "Git 对象在快照期间被替换", true)
-					}
-					size := pinned.Size
+					size := stat.Size
 					if size < 0 || budget.objectBytes+size > gitSandboxMaxObjectBytes {
-						unix.Close(fd)
 						return gitError("git_metadata_too_large", "Git 对象超过安全快照预算", false)
-					}
-					cloneErr := unix.Fclonefileat(fd, unix.AT_FDCWD, destinationPath, unix.CLONE_NOOWNERCOPY)
-					unix.Close(fd)
-					if cloneErr != nil {
-						return gitError("git_unsupported", "当前文件系统无法创建受保护的 Git 对象快照", false)
-					}
-					cloned, statErr := os.Lstat(destinationPath)
-					if statErr != nil || !cloned.Mode().IsRegular() || cloned.Size() != size {
-						return gitError("snapshot_expired", "Git 对象快照身份不一致", true)
-					}
-					if chmodErr := os.Chmod(destinationPath, 0o400); chmodErr != nil {
-						return chmodErr
 					}
 					budget.files++
 					budget.objectBytes += size
@@ -176,7 +168,7 @@ func cloneDarwinObjectDirectory(ctx context.Context, source *os.File, destinatio
 			}
 			entries, err = item.source.ReadDir(256)
 		}
-		if item.source != source {
+		if item.source != root {
 			_ = item.source.Close()
 		}
 		active = nil

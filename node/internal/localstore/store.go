@@ -639,6 +639,10 @@ func (s *Store) UnackedEvents(ctx context.Context, limit int) ([]adapter.Event, 
 		cumulative += accountedBytes
 		candidates = append(candidates, item)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}

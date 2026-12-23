@@ -55,6 +55,20 @@ func (a *authAttempt) stop() {
 		_ = server.Close()
 	}
 }
+func (a *authAttempt) shutdownAsync() {
+	go func() {
+		a.mu.Lock()
+		server := a.server
+		a.mu.Unlock()
+		if server != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = server.Shutdown(shutdownCtx)
+			cancel()
+		}
+		a.stop()
+	}()
+}
+
 func (a *authAttempt) setServer(server *http.Server) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -199,7 +213,7 @@ func (m *Manager) StartAuth(ctx context.Context, scope, projectID, name string) 
 		}
 		if q.Get("error") != "" || len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 8192 {
 			http.Error(w, "Authorization was not completed", http.StatusBadRequest)
-			a.stop()
+			a.shutdownAsync()
 			return
 		}
 		callbackMu.Lock()

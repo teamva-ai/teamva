@@ -27,7 +27,13 @@ try {
   if (Array.isArray(saved))
     queue = saved
       .filter(
-        (v) => v && typeof v.id === "string" && typeof v.sequence === "number" && v.from && v.to
+        (v) =>
+          v &&
+          typeof v.id === "string" &&
+          typeof v.sequence === "number" &&
+          Number.isFinite(v.sequence) &&
+          v.from &&
+          v.to
       )
       .slice(-500);
   sequence = Math.max(0, ...queue.map((v) => v.sequence));
@@ -59,6 +65,7 @@ export function observeWorkLocation(next: WorkLocation) {
     to: normalized,
     headers: workClientHeaders()
   });
+  if (queue.length > 500) queue = queue.slice(-500);
   previous = normalized;
   persist();
   void flushWorkNavigation();
@@ -88,10 +95,12 @@ export async function flushWorkNavigation() {
       queue.shift();
       persist();
     }
-  } catch {
-    retry = setTimeout(() => {
-      void flushWorkNavigation();
-    }, 5000);
+  } catch (error) {
+    if (!(error instanceof APIError) || (error.status !== 401 && error.status !== 403)) {
+      retry = setTimeout(() => {
+        void flushWorkNavigation();
+      }, 5000);
+    }
   } finally {
     flushing = false;
   }

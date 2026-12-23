@@ -300,6 +300,10 @@ func (a *API) captureWorkOperation() gin.HandlerFunc {
 			if _, ok := workKinds[last]; !ok {
 				action = last
 			}
+		} else if last == ":action" {
+			if resolved := strings.TrimSpace(c.Param("action")); validWorkID(resolved) {
+				action = resolved
+			}
 		}
 		user := authenticatedUser(c).ID
 		record := workClient(c)
@@ -321,6 +325,14 @@ func (a *API) captureWorkOperation() gin.HandlerFunc {
 		for _, p := range c.Params {
 			if strings.HasSuffix(p.Key, "_id") {
 				record.Refs[p.Key] = p.Value
+			}
+		}
+		if strings.Contains(c.FullPath(), "/work-assistant/sessions/") && strings.HasSuffix(c.FullPath(), "/messages") {
+			if sid := strings.TrimSpace(c.Param("session_id")); sid != "" {
+				record.Refs["assistant_session_id"] = sid
+				record.ObjectType = "assistant_message"
+				record.ObjectID = sid
+				record.Action = "assistant.message"
 			}
 		}
 		if p, ok := record.Refs["project_id"].(string); ok {
@@ -387,10 +399,22 @@ func (a *API) captureWorkOperation() gin.HandlerFunc {
 				}
 			}
 		}
-		if id, ok := record.Refs["assistant_session_id"].(string); ok && id != "" {
-			record.ObjectType = "run"
-			record.RunID = record.ObjectID
+		assistantSessionID, _ := record.Refs["assistant_session_id"].(string)
+		if assistantSessionID == "" && strings.Contains(c.FullPath(), "/work-assistant/sessions/") {
+			assistantSessionID = strings.TrimSpace(c.Param("session_id"))
+			if assistantSessionID != "" {
+				record.Refs["assistant_session_id"] = assistantSessionID
+			}
+		}
+		if assistantSessionID != "" {
 			record.Action = "assistant.message"
+			if record.Outcome == "succeeded" && record.ObjectID != "" && record.ObjectID != assistantSessionID {
+				record.ObjectType = "run"
+				record.RunID = record.ObjectID
+			} else {
+				record.ObjectType = "assistant_message"
+				record.ObjectID = assistantSessionID
+			}
 		}
 		if p, ok := record.Refs["project_id"].(string); ok {
 			record.ProjectID = p

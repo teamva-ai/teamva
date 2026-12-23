@@ -9,8 +9,8 @@ import (
 
 const (
 	MaxRunAttachments       = 4
-	MaxRunAttachmentBytes   = 512 << 10
-	MaxRunAttachmentsBytes  = 768 << 10
+	MaxRunAttachmentBytes   = 4 << 20
+	MaxRunAttachmentsBytes  = 8 << 20
 	MaxRunAttachmentNameLen = 255
 )
 

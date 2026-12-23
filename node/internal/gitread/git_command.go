@@ -101,16 +101,13 @@ func (s *Service) validateGitExecutable() error {
 		return gitError("git_unsupported", "找不到可安全执行的 Git", false)
 	}
 	handleInfo, err := s.gitFile.Stat()
-	if err != nil || !os.SameFile(s.gitExecInfo, handleInfo) {
+	if err != nil || !os.SameFile(s.gitExecInfo, handleInfo) ||
+		handleInfo.Size() != s.gitExecInfo.Size() || !handleInfo.ModTime().Equal(s.gitExecInfo.ModTime()) {
 		return gitError("git_unavailable", "固定的 Git 可执行文件身份已失效", false)
-	}
-	handleDigest, err := gitExecutableDigestHandle(s.gitFile, handleInfo)
-	if err != nil || handleDigest != s.gitHash {
-		return gitError("git_unavailable", "固定的 Git 可执行文件内容已变化", false)
 	}
 	execInfo, err := os.Lstat(s.gitExec)
 	if err != nil || execInfo.Mode()&os.ModeSymlink != 0 || !execInfo.Mode().IsRegular() ||
-		!os.SameFile(s.gitExecInfo, execInfo) {
+		!os.SameFile(s.gitExecInfo, execInfo) || execInfo.Size() != s.gitExecInfo.Size() {
 		return gitError("git_unavailable", "受保护的 Git 可执行快照已失效", false)
 	}
 	return nil

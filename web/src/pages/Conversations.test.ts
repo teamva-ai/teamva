@@ -386,6 +386,8 @@ describe("Conversation split history presentation", () => {
     for (const node of [parent, continuation, branch]) {
       const card = document.querySelector(`[data-node-id="${node.id}"]`) as HTMLElement;
       expect(card).toHaveStyle({ width: "680px", height: "840px" });
+      const inheritedToggle = within(card).queryByRole("button", { name: new RegExp(t("conversations.inheritedHistory")) });
+      if (inheritedToggle) await fireEvent.click(inheritedToggle);
       expect(within(card).getAllByText("祖先上下文")).toHaveLength(1);
       expect(within(card).getAllByText("选中的分叉点回复")).toHaveLength(1);
       if (node.id === parent.id) {

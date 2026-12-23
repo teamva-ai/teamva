@@ -3,10 +3,12 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,7 @@ func (a *API) createIssueRun(c *gin.Context) {
 		Internal             bool                  `json:"internal"`
 		Goal                 bool                  `json:"goal"`
 		GoalTokenBudget      *int64                `json:"goal_token_budget"`
+		PlanMode             bool                  `json:"plan_mode"`
 		ExpectedIssueVersion int64                 `json:"expected_issue_version" binding:"required,min=1"`
 	}
 	if !bindAttachmentJSON(c, &request) {
@@ -64,7 +67,8 @@ func (a *API) createIssueRun(c *gin.Context) {
 		Internal    bool
 		Goal        bool
 		TokenBudget *int64
-	}{request.IssueAgentInstanceID, request.Input, attachments, intent, request.Internal, request.Goal, request.GoalTokenBudget})
+		PlanMode    bool
+	}{request.IssueAgentInstanceID, request.Input, attachments, intent, request.Internal, request.Goal, request.GoalTokenBudget, request.PlanMode})
 	if err != nil {
 		respondError(c, err)
 		return
@@ -141,6 +145,9 @@ func (a *API) createIssueRun(c *gin.Context) {
 	if request.Goal {
 		prompt += initialGoalInstruction(request.Input)
 	}
+	if request.PlanMode {
+		prompt += "\n\n[Plan Mode — Read-Only]\nDo not modify any files or run mutating commands. Inspect the relevant code/context and produce a clear, actionable step-by-step implementation plan."
+	}
 	if strings.TrimSpace(request.Input) == "" && len(request.Attachments) == 0 && !reviseComment && !request.Internal {
 		respondError(c, domain.Invalid("会话消息不能为空"))
 		return
@@ -155,7 +162,7 @@ func (a *API) createIssueRun(c *gin.Context) {
 		IssueAgentInstanceID: instance.ID,
 		AgentID:              instance.AgentID,
 		Input:                runBlocks,
-		ReadOnly:             false,
+		ReadOnly:             request.PlanMode,
 	}
 	var item domain.Run
 	var replayed bool
@@ -358,9 +365,13 @@ func (a *API) buildIssuePrompt(
 	builder.WriteString("\n\n## 状态\n")
 	builder.WriteString(issue.Status)
 	if issue.WorktreeHint {
-		builder.WriteString("\n\n## 工作树提示\n")
-		builder.WriteString("本任务开启了 Git Worktree 提示：如需修改项目代码，请先创建独立的 Git Worktree（git worktree add），")
-		builder.WriteString("在工作树内完成改动；创建后必须把 worktree 的名称与路径写进本任务的评论里，供其他 Agent 可见。")
+		builder.WriteString("\n\n## 工作树隔离\n")
+		builder.WriteString("本任务已启用自动隔离的 Git Worktree 分支（路径已列在工作区 AGENTS.md 的 writable_roots 中）。")
+		builder.WriteString("请直接在该隔离目录内读写与测试代码；无需手动执行 git worktree add，提交、合并回主分支与创建 PR 由用户在「变更」面板统一操作。")
+	}
+	if notice, nErr := a.store.GetIssueRollbackNotice(ctx, issueID); nErr == nil && notice != "" {
+		builder.WriteString("\n\n## 工作区回滚提醒\n")
+		builder.WriteString(notice)
 	}
 	builder.WriteString("\n\n## 评论历史\n")
 	if len(comments) == 0 {
@@ -438,11 +449,104 @@ func clipPromptText(value string, maxBytes int) string {
 	return value + "…"
 }
 
+func parseIssueEventCursorToken(raw string, after map[string]int64, defaultAfter *int64) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	tryJSONMap := func(data []byte) (bool, error) {
+		var m map[string]int64
+		if err := json.Unmarshal(data, &m); err != nil {
+			return false, nil
+		}
+		for runID, seq := range m {
+			if strings.TrimSpace(runID) == "" || seq < 0 {
+				return true, domain.Invalid("无效的事件游标")
+			}
+			if seq > after[runID] {
+				after[runID] = seq
+			}
+		}
+		return true, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		matched, err := tryJSONMap([]byte(trimmed))
+		if err != nil {
+			return err
+		}
+		if !matched {
+			return domain.Invalid("无效的事件游标")
+		}
+		return nil
+	}
+	if strings.Contains(trimmed, ":") {
+		for _, pair := range strings.Split(trimmed, ",") {
+			pair = strings.TrimSpace(pair)
+			if pair == "" {
+				return domain.Invalid("无效的事件游标")
+			}
+			runID, seqStr, ok := strings.Cut(pair, ":")
+			runID = strings.TrimSpace(runID)
+			seq, parseErr := strconv.ParseInt(strings.TrimSpace(seqStr), 10, 64)
+			if !ok || runID == "" || parseErr != nil || seq < 0 {
+				return domain.Invalid("无效的事件游标")
+			}
+			if seq > after[runID] {
+				after[runID] = seq
+			}
+		}
+		return nil
+	}
+	if seq, parseErr := strconv.ParseInt(trimmed, 10, 64); parseErr == nil {
+		if seq < 0 {
+			return domain.Invalid("无效的事件游标")
+		}
+		if seq > *defaultAfter {
+			*defaultAfter = seq
+		}
+		return nil
+	}
+	if decoded, decErr := base64.RawURLEncoding.DecodeString(trimmed); decErr == nil && len(decoded) <= 16<<10 {
+		if matched, err := tryJSONMap(decoded); err != nil {
+			return err
+		} else if matched {
+			return nil
+		}
+	}
+	return domain.Invalid("无效的事件游标")
+}
+
+func parseIssueEventCursors(c *gin.Context) (map[string]int64, int64, error) {
+	after := make(map[string]int64)
+	var defaultAfter int64
+	if lastEventID := strings.TrimSpace(c.GetHeader("Last-Event-ID")); lastEventID != "" {
+		if err := parseIssueEventCursorToken(lastEventID, after, &defaultAfter); err != nil {
+			return nil, 0, err
+		}
+	}
+	if rawAfterSeq := strings.TrimSpace(c.Query("after_seq")); rawAfterSeq != "" {
+		if err := parseIssueEventCursorToken(rawAfterSeq, after, &defaultAfter); err != nil {
+			return nil, 0, err
+		}
+	}
+	if rawAfter := strings.TrimSpace(c.Query("after")); rawAfter != "" {
+		if err := parseIssueEventCursorToken(rawAfter, after, &defaultAfter); err != nil {
+			return nil, 0, err
+		}
+	}
+	return after, defaultAfter, nil
+}
+
 // 保留 ListConversationEvents 迁移后的事件流端点（按 issue 聚合 run 事件）。
 func (a *API) streamIssueEvents(c *gin.Context) {
 	const eventPageSize = 256
 	issueID := c.Param("issue_id")
 	userID := authenticatedUser(c).ID
+	after, defaultAfter, cursorErr := parseIssueEventCursors(c)
+	if cursorErr != nil {
+		respondError(c, cursorErr)
+		return
+	}
 	if _, err := a.store.GetIssue(c.Request.Context(), userID, issueID); err != nil {
 		respondError(c, err)
 		return
@@ -468,8 +572,28 @@ func (a *API) streamIssueEvents(c *gin.Context) {
 	poll := pollTicker.C
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
-	after := make(map[string]int64)
-	flush := func() bool {
+	formatCursor := func() string {
+		if len(after) == 0 {
+			return ""
+		}
+		runIDs := make([]string, 0, len(after))
+		for id := range after {
+			runIDs = append(runIDs, id)
+		}
+		sort.Strings(runIDs)
+		var b strings.Builder
+		for i, id := range runIDs {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(id)
+			b.WriteByte(':')
+			b.WriteString(strconv.FormatInt(after[id], 10))
+		}
+		return b.String()
+	}
+
+	flush := func(initial bool) bool {
 		cursor := ""
 		for {
 			runs, err := a.store.ListIssueRunEventHeadsPage(c.Request.Context(), userID, issueID, cursor, 50)
@@ -478,18 +602,28 @@ func (a *API) streamIssueEvents(c *gin.Context) {
 			}
 			for _, head := range runs.Items {
 				runID := head.RunID
-				if head.Sequence <= after[runID] {
+				runAfter, hasExplicit := after[runID]
+				if !hasExplicit {
+					// Apply numeric defaultAfter only to runs that already existed
+					// at stream start; newly created runs start at 0.
+					if initial && defaultAfter > 0 {
+						runAfter = defaultAfter
+					}
+					after[runID] = runAfter
+				}
+				if head.Sequence <= runAfter {
 					continue
 				}
 				for {
 					page, err := a.store.ListRunEventPage(c.Request.Context(), userID, runID,
-						after[runID], eventPageSize, store.MaxRunEventPagePayloadBytes)
+						runAfter, eventPageSize, store.MaxRunEventPagePayloadBytes)
 					if err != nil {
 						return false
 					}
 					for _, event := range page.Items {
-						c.SSEvent(event.Type, browserRunEvent(event))
+						runAfter = event.Sequence
 						after[runID] = event.Sequence
+						writeSSEEvent(c.Writer, formatCursor(), event.Type, browserRunEvent(event))
 					}
 					c.Writer.Flush()
 					if c.Writer.Written() && c.Request.Context().Err() != nil {
@@ -506,12 +640,15 @@ func (a *API) streamIssueEvents(c *gin.Context) {
 			cursor = runs.NextCursor
 		}
 	}
-	if !flush() {
+	if !flush(true) {
 		return
 	}
+	defaultAfter = 0
 	c.Writer.Flush()
 	for {
 		select {
+		case <-a.lifecycleDone():
+			return
 		case <-c.Request.Context().Done():
 			return
 		case _, ok := <-wake:
@@ -525,7 +662,7 @@ func (a *API) streamIssueEvents(c *gin.Context) {
 			_, _ = c.Writer.Write([]byte(": heartbeat\n\n"))
 			c.Writer.Flush()
 		}
-		if !flush() {
+		if !flush(false) {
 			return
 		}
 		c.Writer.Flush()

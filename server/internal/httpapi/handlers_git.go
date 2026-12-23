@@ -54,7 +54,53 @@ func (a *API) listGitRepositories(c *gin.Context) {
 		respondGitError(c, err)
 		return
 	}
+	result.ActiveWorktrees = a.resolveProjectActiveWorktrees(c.Request.Context(), authenticatedUser(c).ID, c.Param("project_id"))
 	writeBoundedGitResponse(c, http.StatusOK, result)
+}
+
+func (a *API) resolveProjectActiveWorktrees(ctx context.Context, userID, projectID string) []nodeprotocol.GitActiveIssueWorktree {
+	lister, ok := a.runtime.(interface {
+		ListIssueWorktreeSummaries(context.Context, []string) ([]nodeprotocol.IssueWorktreeSummary, error)
+	})
+	if !ok || lister == nil || a.store == nil {
+		return nil
+	}
+	issues, err := a.store.ListIssues(ctx, userID, projectID)
+	if err != nil || len(issues) == 0 {
+		return nil
+	}
+	issueByID := make(map[string]domain.Issue, len(issues))
+	candidateIDs := make([]string, 0, len(issues))
+	for _, iss := range issues {
+		if iss.WorktreeHint {
+			issueByID[iss.ID] = iss
+			candidateIDs = append(candidateIDs, iss.ID)
+		}
+	}
+	if len(candidateIDs) == 0 {
+		return nil
+	}
+	summaries, err := lister.ListIssueWorktreeSummaries(ctx, candidateIDs)
+	if err != nil || len(summaries) == 0 {
+		return nil
+	}
+	items := make([]nodeprotocol.GitActiveIssueWorktree, 0, len(summaries))
+	for _, s := range summaries {
+		iss, exists := issueByID[s.IssueID]
+		if !exists {
+			continue
+		}
+		items = append(items, nodeprotocol.GitActiveIssueWorktree{
+			IssueID:     iss.ID,
+			IssueTitle:  iss.Title,
+			IssueStatus: iss.Status,
+			Branch:      s.Branch,
+			BaseBranch:  s.BaseBranch,
+			DirtyCount:  s.DirtyCount,
+			AheadCount:  s.AheadCount,
+		})
+	}
+	return items
 }
 
 func (a *API) listGitChanges(c *gin.Context) {
@@ -241,6 +287,8 @@ func (a *API) streamGitEvents(c *gin.Context) {
 	defer heartbeat.Stop()
 	for {
 		select {
+		case <-a.lifecycleDone():
+			return
 		case <-c.Request.Context().Done():
 			return
 		case event, open := <-events:
@@ -256,11 +304,35 @@ func (a *API) streamGitEvents(c *gin.Context) {
 	}
 }
 
+type issueGitResourceResolver interface {
+	ResolveIssueGitResources(context.Context, string, string, []nodeprotocol.GitResourceRequest) ([]nodeprotocol.GitResourceRequest, error)
+}
+
 func (a *API) gitResources(c *gin.Context) ([]nodeprotocol.GitResourceRequest, bool) {
-	resources, err := a.projectGitResources(c.Request.Context(), authenticatedUser(c).ID, c.Param("project_id"))
+	userID := authenticatedUser(c).ID
+	projectID := c.Param("project_id")
+	resources, err := a.projectGitResources(c.Request.Context(), userID, projectID)
 	if err != nil {
 		respondError(c, err)
 		return nil, false
+	}
+	if issueID := strings.TrimSpace(c.Query("issue_id")); issueID != "" && len(resources) > 0 {
+		iss, issErr := a.store.GetIssue(c.Request.Context(), userID, issueID)
+		if issErr != nil {
+			respondError(c, issErr)
+			return nil, false
+		}
+		if iss.ProjectID != projectID {
+			respondError(c, domain.Invalid("Issue does not belong to project"))
+			return nil, false
+		}
+		if iss.WorktreeHint {
+			if resolver, ok := a.runtime.(issueGitResourceResolver); ok && resolver != nil {
+				if mapped, mapErr := resolver.ResolveIssueGitResources(c.Request.Context(), projectID, issueID, resources); mapErr == nil {
+					resources = mapped
+				}
+			}
+		}
 	}
 	return resources, true
 }

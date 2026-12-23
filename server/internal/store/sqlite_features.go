@@ -89,16 +89,38 @@ func (s *SQLite) listMemories(ctx context.Context, userID, projectID string, arc
 	return items, nil
 }
 
-func (s *SQLite) CreateMemory(ctx context.Context, userID string, input domain.ProjectMemoryEntry, actor string) (domain.ProjectMemoryEntry, error) {
-	autoTitle := strings.TrimSpace(input.Title) == ""
-	if autoTitle {
-		input.Title = "新记忆"
+func validateMemoryStrings(values ...string) error {
+	for _, value := range values {
+		if strings.ContainsRune(value, '\x00') {
+			return domain.Invalid("项目记忆字段不能包含空字节")
+		}
 	}
+	return nil
+}
+
+func (s *SQLite) CreateMemory(ctx context.Context, userID string, input domain.ProjectMemoryEntry, actor string) (domain.ProjectMemoryEntry, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.ProjectMemoryEntry{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := requireSQLiteProjectOwner(ctx, tx, userID, input.ProjectID); err != nil {
+		return domain.ProjectMemoryEntry{}, err
+	}
+	if err := validateMemoryStrings(input.Key, input.Kind, input.Title, input.Content, input.SourceType, input.SourceRef); err != nil {
+		return domain.ProjectMemoryEntry{}, err
+	}
+	input.Key = strings.TrimSpace(input.Key)
+	if input.SourceType == "" {
+		input.SourceType = "user"
+	}
+	if input.Key == "" || strings.TrimSpace(input.Kind) == "" || strings.TrimSpace(input.SourceType) == "" {
+		return domain.ProjectMemoryEntry{}, domain.Invalid("记忆 key、kind 和 source_type 不能为空")
+	}
+	autoTitle := strings.TrimSpace(input.Title) == ""
+	if autoTitle {
+		input.Title = "新记忆"
+	}
 	now := sqliteTimeValue(time.Now())
 	var item domain.ProjectMemoryEntry
 	err = scanSQLiteMemory(tx.QueryRowContext(ctx, `
@@ -165,6 +187,26 @@ func (s *SQLite) UpdateMemory(ctx context.Context, userID, projectID, id string,
 		return domain.ProjectMemoryEntry{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	current, lookupErr := getSQLiteMemoryInTx(ctx, tx, userID, projectID, id)
+	if lookupErr != nil {
+		return domain.ProjectMemoryEntry{}, lookupErr
+	}
+	if current.DeletedAt != nil {
+		return domain.ProjectMemoryEntry{}, domain.NotFound("项目记忆", id)
+	}
+	if current.Version != expectedVersion {
+		return domain.ProjectMemoryEntry{}, versionConflict(current.Version)
+	}
+	if err := validateMemoryStrings(title, content); err != nil {
+		return domain.ProjectMemoryEntry{}, err
+	}
+	if editTitle {
+		title = strings.TrimSpace(title)
+		if title == "" {
+			return domain.ProjectMemoryEntry{}, domain.Invalid("记忆标题不能为空")
+		}
+	}
 
 	var item domain.ProjectMemoryEntry
 	err = scanSQLiteMemory(tx.QueryRowContext(ctx, `
@@ -243,6 +285,9 @@ func (s *SQLite) ArchiveMemory(ctx context.Context, userID, projectID, id string
 		if lookupErr != nil {
 			return lookupErr
 		}
+		if current.DeletedAt != nil {
+			return domain.NotFound("项目记忆", id)
+		}
 		return versionConflict(current.Version)
 	}
 	if err := cancelAutoTitleTx(ctx, tx, "memory", id); err != nil {
@@ -282,7 +327,11 @@ func (s *SQLite) RestoreMemory(ctx context.Context, userID, projectID, id string
 		return domain.ProjectMemoryEntry{}, versionConflict(current.Version)
 	}
 	if err != nil {
-		return domain.ProjectMemoryEntry{}, mapSQLiteMemoryConflict(err, item.Key)
+		key := item.Key
+		if current, lookupErr := getSQLiteMemoryInTx(ctx, tx, userID, projectID, id); lookupErr == nil {
+			key = current.Key
+		}
+		return domain.ProjectMemoryEntry{}, mapSQLiteMemoryConflict(err, key)
 	}
 	if err := tx.Commit(); err != nil {
 		return domain.ProjectMemoryEntry{}, err
@@ -781,9 +830,18 @@ func (s *SQLite) UpdateScheduledTask(ctx context.Context, userID, id string, exp
 		return domain.ScheduledTask{}, versionConflict(current.Version)
 	}
 	previousName := current.Name
+	wasEnabled := current.Enabled
+	previousNextRun := current.NextRunAt
 	update(&current)
 	if err := domain.NormalizeScheduledTaskConfig(&current); err != nil {
 		return domain.ScheduledTask{}, err
+	}
+	if !wasEnabled && current.Enabled && current.NextRunAt == previousNextRun {
+		next, nextErr := domain.NextScheduledTaskTime(current, time.Now().UTC())
+		if nextErr != nil {
+			return domain.ScheduledTask{}, nextErr
+		}
+		current.NextRunAt = &next
 	}
 	if err := validateSQLiteScheduleCalendar(current); err != nil {
 		return domain.ScheduledTask{}, err
@@ -981,7 +1039,20 @@ func (s *SQLite) AppendAuditEvent(ctx context.Context, event domain.AuditEvent) 
 }
 
 func (s *SQLite) ListAuditEvents(ctx context.Context, userID, projectID, runID string) ([]domain.AuditEvent, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	items, _, err := s.ListAuditEventsPage(ctx, userID, projectID, runID, nil, "", 500)
+	return items, err
+}
+
+// ListAuditEventsPage returns a keyset-paginated slice of audit events ordered
+// by occurred_at DESC, id DESC using fixed-width RFC3339Nano comparisons.
+func (s *SQLite) ListAuditEventsPage(
+	ctx context.Context, userID, projectID, runID string,
+	cursorTime *time.Time, cursorID string, limit int,
+) ([]domain.AuditEvent, bool, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	query := `
 		SELECT events.id, COALESCE(events.user_id, ''), COALESCE(events.project_id, ''),
 		       COALESCE(events.issue_id, ''), COALESCE(events.run_id, ''),
 		       COALESCE(events.computer_id, ''), events.actor_type,
@@ -1007,15 +1078,24 @@ func (s *SQLite) ListAuditEvents(ctx context.Context, userID, projectID, runID s
 		  )
 		  AND (
 		      ? = '' OR events.run_id = ?
-		  )
-		ORDER BY julianday(events.occurred_at) DESC, events.id DESC
-		LIMIT 500
-	`, userID, userID, userID, userID, userID, projectID, projectID, runID, runID)
+		  )`
+	args := []any{userID, userID, userID, userID, userID, projectID, projectID, runID, runID}
+	if cursorTime != nil {
+		cursorVal := sqliteTimeValue(*cursorTime)
+		query += `
+		  AND (events.occurred_at < ? OR (events.occurred_at = ? AND events.id < ?))`
+		args = append(args, cursorVal, cursorVal, cursorID)
+	}
+	query += `
+		ORDER BY events.occurred_at DESC, events.id DESC
+		LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
-	items := make([]domain.AuditEvent, 0)
+	items := make([]domain.AuditEvent, 0, limit)
 	for rows.Next() {
 		var item domain.AuditEvent
 		var details, occurred string
@@ -1024,21 +1104,28 @@ func (s *SQLite) ListAuditEvents(ctx context.Context, userID, projectID, runID s
 			&item.ComputerID, &item.ActorType, &item.ActorRef, &item.Action,
 			&item.Outcome, &details, &item.TraceID, &occurred,
 		); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := json.Unmarshal([]byte(details), &item.Details); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if item.Details == nil {
 			item.Details = map[string]any{}
 		}
 		item.OccurredAt, err = sqliteParseTime(occurred)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	return items, hasMore, nil
 }
 
 func requireSQLiteProjectOwner(ctx context.Context, queryer interface {

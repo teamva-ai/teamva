@@ -167,13 +167,18 @@ func (s *Service) CaptureWorkspaceSnapshot(
 		if diffErr != nil {
 			return nodeprotocol.GitRunWorkspaceSnapshot{}, diffErr
 		}
-		if authorizationErr := validatePatchPaths(output.data, repository, nil); authorizationErr != nil {
+		consumedBytes := len(output.data)
+		patchData := output.data
+		if output.truncated {
+			patchData = trimTruncatedSnapshotPatch(patchData)
+		}
+		if authorizationErr := validatePatchPaths(patchData, repository, nil); authorizationErr != nil {
 			return nodeprotocol.GitRunWorkspaceSnapshot{}, authorizationErr
 		}
-		patch, binaryPaths := filterSnapshotPatchBytes(output.data, conflictPaths)
+		patch, binaryPaths := filterSnapshotPatchBytes(patchData, conflictPaths)
 		snapshot.Areas[index+1].Patch = patch
 		snapshot.Areas[index+1].BinaryPaths = binaryPaths
-		remaining -= len(output.data)
+		remaining -= consumedBytes
 		if output.truncated {
 			snapshot.Areas[index+1].Truncated = true
 			snapshot.Truncated = true
@@ -327,6 +332,33 @@ func snapshotNoisePath(value string) bool {
 		strings.Contains(normalized, "/.teamva/tool-")
 }
 
+// trimTruncatedSnapshotPatch trims a byte-budget-truncated git diff stream back
+// to the last complete newline and drops any trailing incomplete diff header
+// block that was cut off before reaching its hunk or binary summary.
+func trimTruncatedSnapshotPatch(data []byte) []byte {
+	lastNL := bytes.LastIndexByte(data, '\n')
+	if lastNL < 0 {
+		return nil
+	}
+	data = data[:lastNL+1]
+	var secStart int
+	if lastDiff := bytes.LastIndex(data, []byte("\ndiff --")); lastDiff >= 0 {
+		secStart = lastDiff + 1
+	} else if bytes.HasPrefix(data, []byte("diff --")) {
+		secStart = 0
+	} else {
+		return nil
+	}
+	tail := data[secStart:]
+	if bytes.Contains(tail, []byte("\n@@")) {
+		return data
+	}
+	if bytes.Contains(tail, []byte("\nBinary files ")) && bytes.Contains(tail, []byte(" differ\n")) {
+		return data
+	}
+	return data[:secStart]
+}
+
 func filterSnapshotPatchBytes(patch []byte, conflictPaths map[string]struct{}) (string, []string) {
 	var output bytes.Buffer
 	output.Grow(len(patch))
@@ -374,9 +406,8 @@ func filterSnapshotPatchBytes(patch []byte, conflictPaths map[string]struct{}) (
 func snapshotPatchSectionMetadata(section []byte) ([]string, bool, bool) {
 	paths := make([]string, 0, 4)
 	seen := make(map[string]struct{})
-	appendPath := func(value string, prefixed bool) {
-		decoded, ok := decodeWholeGitPath(strings.TrimSpace(value))
-		if !ok || decoded == "/dev/null" {
+	appendDecodedPath := func(decoded string, prefixed bool) {
+		if decoded == "" || decoded == "/dev/null" {
 			return
 		}
 		decoded = filepath.ToSlash(decoded)
@@ -395,6 +426,20 @@ func snapshotPatchSectionMetadata(section []byte) ([]string, bool, bool) {
 			seen[display] = struct{}{}
 			paths = append(paths, display)
 		}
+	}
+	appendPath := func(value string, prefixed bool) {
+		decoded, ok := decodeWholeGitPath(value)
+		if !ok {
+			return
+		}
+		appendDecodedPath(decoded, prefixed)
+	}
+	appendEndpointPath := func(value string) {
+		decoded, ok := decodePatchEndpointPath(value)
+		if !ok {
+			return
+		}
+		appendDecodedPath(decoded, true)
 	}
 	binaryPatch := false
 	combined := false
@@ -416,7 +461,7 @@ func snapshotPatchSectionMetadata(section []byte) ([]string, bool, bool) {
 			inHunk = true
 			continue
 		}
-		text := string(line)
+		text := strings.TrimSuffix(string(line), "\r")
 		if first {
 			first = false
 			switch {
@@ -427,21 +472,17 @@ func snapshotPatchSectionMetadata(section []byte) ([]string, bool, bool) {
 				combined = true
 				appendPath(strings.TrimPrefix(text, "diff --combined "), false)
 			case strings.HasPrefix(text, "diff --git "):
-				left, rest, leftOK := consumeQuotedGitToken(strings.TrimPrefix(text, "diff --git "))
-				right, _, rightOK := consumeQuotedGitToken(rest)
-				if leftOK {
-					appendPath(quotePatchPath(left), true)
-				}
-				if rightOK {
-					appendPath(quotePatchPath(right), true)
+				if left, right, ok := parseDiffGitHeaderPaths(strings.TrimPrefix(text, "diff --git "), section); ok {
+					appendDecodedPath(left, true)
+					appendDecodedPath(right, true)
 				}
 			}
 		}
 		switch {
 		case strings.HasPrefix(text, "--- "):
-			appendPath(strings.TrimPrefix(text, "--- "), true)
+			appendEndpointPath(strings.TrimPrefix(text, "--- "))
 		case strings.HasPrefix(text, "+++ "):
-			appendPath(strings.TrimPrefix(text, "+++ "), true)
+			appendEndpointPath(strings.TrimPrefix(text, "+++ "))
 		case strings.HasPrefix(text, "rename from "):
 			appendPath(strings.TrimPrefix(text, "rename from "), false)
 		case strings.HasPrefix(text, "rename to "):

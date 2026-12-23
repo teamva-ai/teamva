@@ -750,6 +750,12 @@ func createSQLiteApprovalFromEventTx(ctx context.Context, tx *sql.Tx, run domain
 	if requestID == "" {
 		return false, nil
 	}
+	if strings.TrimSpace(run.ProjectID) == "" {
+		// Global assistant runs have NULL project_id while approvals.project_id
+		// has NOT NULL REFERENCES projects(id). Skip cleanly so ApplyLocalEvents
+		// does not roll back and wedge flushEvents.
+		return false, nil
+	}
 	var exists int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM approvals WHERE run_id = ? AND provider_approval_ref = ?`, run.ID, requestID).Scan(&exists); err != nil || exists > 0 {
 		return false, err
@@ -768,8 +774,13 @@ func createSQLiteApprovalFromEventTx(ctx context.Context, tx *sql.Tx, run domain
 		actionKind = "provider.action"
 	}
 	risk, _ := event.Payload["risk"].(string)
-	if risk == "" {
+	switch normalizedRisk := strings.ToLower(strings.TrimSpace(risk)); normalizedRisk {
+	case "low", "medium", "high", "critical":
+		risk = normalizedRisk
+	case "":
 		risk = "high"
+	default:
+		risk = "medium"
 	}
 	approvalID := newID("apr")
 	_, err = tx.ExecContext(ctx, `

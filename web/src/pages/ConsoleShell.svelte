@@ -7,13 +7,15 @@
     Bot,
     CalendarClock,
     Check,
+    ChevronDown,
+    ChevronRight,
     ChevronsUpDown,
     FileText,
     Folder,
     FolderKanban,
     GitCompareArrows,
     GitFork,
-    LayoutDashboard,
+    Home,
     Menu,
     MessageSquareText,
     PackageOpen,
@@ -22,7 +24,9 @@
     Settings as SettingsIcon,
     Settings2
   } from "lucide-svelte";
+  import { tick } from "svelte";
   import { applyUserLocalePreference, changeLocale, localeInfo, t } from "../lib/i18n.svelte";
+  import { toastSuccess } from "../lib/toast.svelte";
   import { api } from "../lib/api";
   import {
     hydratePreferences,
@@ -44,7 +48,7 @@
   import NavLink from "../components/NavLink.svelte";
   import Link from "../components/Link.svelte";
   import Route from "../components/Route.svelte";
-  import Modal from "../ui/Modal.svelte";
+  import Modal, { hasOpenModal } from "../ui/Modal.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Field from "../ui/Field.svelte";
   import type {
@@ -64,6 +68,7 @@
   import StatusBadge from "../components/StatusBadge.svelte";
   import GlobalSearch from "../components/GlobalSearch.svelte";
   import PendingApprovals from "../components/PendingApprovals.svelte";
+  import QuickApprovalControl from "../components/QuickApprovalControl.svelte";
   import FeatureTours from "../components/FeatureTours.svelte";
   import { provideConsoleContext, type ConsoleContext } from "./shared.svelte";
   import Workbench from "./Workbench.svelte";
@@ -108,7 +113,7 @@
     queryKey: ["onboarding"],
     queryFn: () => api<Onboarding>("/system/onboarding"),
     staleTime: 5_000,
-    refetchInterval: 10_000
+    refetchInterval: (query) => (query.state.data && !query.state.data.needed ? false : 10_000)
   }));
   const computers = createQuery<Page<Computer>>(() => ({
     queryKey: ["computers"],
@@ -211,15 +216,25 @@
       storeSetComputer(computerItems[0].id);
     }
   });
+  let declinedProjectSyncKey = "";
   $effect(() => {
     if (projects.isSuccess && selectedProjectId && selection.projectId !== selectedProjectId) {
-      if (confirmProjectChange(selectedProjectId)) storeSetProject(selectedProjectId);
+      const syncKey = `${selection.projectId}\u0000${selectedProjectId}`;
+      if (declinedProjectSyncKey === syncKey) return;
+      if (confirmProjectChange(selectedProjectId)) {
+        declinedProjectSyncKey = "";
+        storeSetProject(selectedProjectId);
+      } else {
+        declinedProjectSyncKey = syncKey;
+      }
+    } else {
+      declinedProjectSyncKey = "";
     }
   });
 
   const savePreferences = createMutation<UserPreferences, Error, UserPreferencesPatch>(() => ({
     mutationFn: (patch) => {
-      const current = userPreferences.data;
+      const current = queryClient.getQueryData<UserPreferences>(["user-preferences"]) ?? userPreferences.data;
       if (!current) throw new Error(t("settings.preferencesUnavailable"));
       return api<UserPreferences>("/me/preferences", {
         method: "PATCH",
@@ -233,23 +248,33 @@
     }
   }));
 
-  async function updatePreferences(patch: UserPreferencesPatch): Promise<UserPreferences> {
-    const previous = userPreferences.data;
-    if (!previous) throw new Error(t("settings.preferencesUnavailable"));
-    if (patch.locale) changeLocale(patch.locale);
-    if (patch.appearance) setAppearance(patch.appearance);
-    if (patch.theme) {
-      setTheme(patch.theme);
-      applyTheme(preferences.theme, preferences.appearance);
-    }
-    if (patch.allow_write !== undefined) setAllowWrite(patch.allow_write);
-    try {
-      return await savePreferences.mutateAsync(patch);
-    } catch (preferenceError) {
-      hydratedPreferencesVersion = previous.version;
-      applyServerPreferences(previous);
-      throw preferenceError;
-    }
+  // Serialize preference PATCH calls so concurrent updates do not race on
+  // expected_version or roll back a newer committed state.
+  let preferenceSaveChain: Promise<unknown> = Promise.resolve();
+
+  function updatePreferences(patch: UserPreferencesPatch): Promise<UserPreferences> {
+    const run = async (): Promise<UserPreferences> => {
+      const previous = queryClient.getQueryData<UserPreferences>(["user-preferences"]) ?? userPreferences.data;
+      if (!previous) throw new Error(t("settings.preferencesUnavailable"));
+      if (patch.locale) changeLocale(patch.locale);
+      if (patch.appearance) setAppearance(patch.appearance);
+      if (patch.theme) {
+        setTheme(patch.theme);
+        applyTheme(preferences.theme, preferences.appearance);
+      }
+      if (patch.allow_write !== undefined) setAllowWrite(patch.allow_write);
+      try {
+        return await savePreferences.mutateAsync(patch);
+      } catch (preferenceError) {
+        const rollback = queryClient.getQueryData<UserPreferences>(["user-preferences"]) ?? previous;
+        hydratedPreferencesVersion = rollback.version;
+        applyServerPreferences(rollback);
+        throw preferenceError;
+      }
+    };
+    const next = preferenceSaveChain.then(run, run);
+    preferenceSaveChain = next.catch(() => undefined);
+    return next;
   }
 
   const computer = $derived(computerItems.find((item) => item.id === selectedComputerId));
@@ -301,31 +326,52 @@
     context.preferencesSaving = savePreferences.isPending;
   });
 
-  const projectNav = $derived([
-    { to: "/workbench", icon: LayoutDashboard, label: t("shell.workbench") },
+  const coreNav = $derived([
+    { to: "/workbench", icon: Home, label: t("onboarding.navHome") },
     { to: "/issues", icon: MessageSquareText, label: t("shell.issues") },
     { to: "/conversations", icon: GitFork, label: t("shell.conversations") },
-    { to: "/resources", icon: FolderKanban, label: t("shell.resources") },
-    { to: "/memories", icon: FileText, label: t("shell.memories") },
-    { to: "/schedules", icon: CalendarClock, label: t("shell.schedules") },
     { to: "/changes", icon: GitCompareArrows, label: t("shell.changes") }
   ]);
+  const projectConfigNav = $derived([
+    { to: "/resources", icon: FolderKanban, label: t("shell.resources") },
+    { to: "/memories", icon: FileText, label: t("shell.memories") },
+    { to: "/schedules", icon: CalendarClock, label: t("shell.schedules") }
+  ]);
+  const projectNav = $derived([...coreNav, ...projectConfigNav]);
   const localNav = $derived([
     { to: "/agents", icon: Bot, label: t("shell.agents") },
     { to: "/skills", icon: PackageOpen, label: t("shell.skills") }
   ]);
   const globalNav = $derived([
-    { to: "/settings", icon: SettingsIcon, label: t("shell.settings") },
+    { to: "/inspirations", icon: FileText, label: t("inspirations.title") },
     { to: "/work-records", icon: ActivityIcon, label: t("work.title") },
-    { to: "/inspirations", icon: FileText, label: t("inspirations.title") }
+    { to: "/settings", icon: SettingsIcon, label: t("shell.settings") }
   ]);
+  const hasAnyConfiguredAgent = $derived(
+    (agents.data ?? []).some((item) => Boolean(item.agent_service_id && item.model))
+  );
+  const onProjectConfigRoute = $derived(
+    projectConfigNav.some((item) => item.to === location.path)
+  );
+  let projectConfigExpanded = $state(false);
+  $effect(() => {
+    if (onProjectConfigRoute) projectConfigExpanded = true;
+  });
 
-  // 上下文选择面板（fixed 定位在按钮下方，避免被 aside 的 overflow 裁剪）。
+  // Context switcher panel (fixed below trigger to avoid aside overflow clipping).
   let projectOpen = $state(false);
+  let projectFilter = $state("");
+  let projectPanelEl = $state<HTMLDivElement>();
+  let projectSearchInput = $state<HTMLInputElement>();
   let moreOpen = $state(false);
   let popup = $state<{ left: number; top: number; width: number } | null>(null);
+  const filteredProjects = $derived(
+    projectFilter.trim()
+      ? projectItems.filter((item) => item.name.toLowerCase().includes(projectFilter.trim().toLowerCase()))
+      : projectItems
+  );
 
-  // 移动端「更多」抽屉在路由变化后自动关闭。
+  // Close mobile "More" drawer automatically on route change.
   $effect(() => {
     location.path;
     moreOpen = false;
@@ -334,11 +380,41 @@
   function openProjectPanel(event: MouseEvent) {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     popup = { left: rect.left, top: rect.bottom + 6, width: rect.width };
+    projectFilter = "";
     projectOpen = true;
+    void tick().then(() => {
+      if (projectItems.length > 5 && projectSearchInput) {
+        projectSearchInput.focus();
+      } else {
+        const activeOption = projectPanelEl?.querySelector<HTMLButtonElement>('[data-project-option][aria-pressed="true"]');
+        const firstOption = projectPanelEl?.querySelector<HTMLButtonElement>("[data-project-option]");
+        (activeOption ?? firstOption)?.focus();
+      }
+    });
+  }
+
+  function handleProjectPanelKeydown(event: KeyboardEvent) {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const options = Array.from(projectPanelEl?.querySelectorAll<HTMLButtonElement>("[data-project-option]") ?? []);
+    if (!options.length) return;
+    const currentIndex = options.findIndex((button) => button === document.activeElement);
+    let nextIndex = 0;
+    if (event.key === "ArrowDown") {
+      nextIndex = currentIndex >= 0 ? (currentIndex + 1) % options.length : 0;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = currentIndex >= 0 ? (currentIndex - 1 + options.length) % options.length : options.length - 1;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    }
+    event.preventDefault();
+    options[nextIndex]?.focus();
   }
 
   function closePanels() {
     projectOpen = false;
+    projectFilter = "";
     popup = null;
   }
 
@@ -403,6 +479,7 @@
       );
       changeProject(item.id);
       pjCreateOpen = false;
+      toastSuccess(`${t("shell.newProject")}: ${item.name}`);
       await queryClient.invalidateQueries({ queryKey: ["projects", selectedComputerId] });
     }
   }));
@@ -429,6 +506,7 @@
           : current
       );
       pjManageOpen = false;
+      toastSuccess(`${t("common.save")}: ${item.name}`);
       await queryClient.invalidateQueries({ queryKey: ["projects", selectedComputerId] });
     }
   }));
@@ -441,9 +519,12 @@
       });
     },
     onSuccess: async () => {
+      const deletedName = managedProject?.name ?? "";
+      const deletedId = managedProject?.id ?? "";
       pjManageOpen = false;
       pjDeleteConfirm = false;
-      if (selection.projectId === managedProject!.id) storeSetProject(projectItems.find((item) => item.is_default)?.id ?? "");
+      if (selection.projectId === deletedId) storeSetProject(projectItems.find((item) => item.is_default)?.id ?? "");
+      toastSuccess(deletedName ? `${t("settings.deleteProject")}: ${deletedName}` : t("settings.deleteProject"));
       await queryClient.invalidateQueries({ queryKey: ["projects", selectedComputerId] });
     }
   }));
@@ -465,8 +546,12 @@
   onresize={closePanels}
   onkeydown={(event) => {
     if (event.key === "Escape") {
-      closePanels();
-      moreOpen = false;
+      if (hasOpenModal()) return;
+      if (projectOpen || moreOpen) {
+        event.stopPropagation();
+        closePanels();
+        moreOpen = false;
+      }
     }
   }}
 />
@@ -502,7 +587,12 @@
         </Link>
         <div class="flex shrink-0 items-center gap-1" style="--wails-draggable: no-drag">
           <PendingApprovals />
+          <QuickApprovalControl
+            mode={context.preferences.approval_mode ?? "full_access"}
+            onChangeMode={updatePreferences}
+          />
           <FeatureTours userId={me.data.id} path={location.path}
+            autoOpen={false}
             enabled={Boolean(project) && onboardingStatus.isSuccess && !onboardingOverlay.requested && !projectOpen && !moreOpen &&
               !(onboardingStatus.data?.needed && (location.path === "/workbench" || location.path === "/"))} />
         </div>
@@ -561,8 +651,7 @@
           </button>
         </div>
         <nav aria-label={t("shell.projectNav")} class="grid gap-1">
-          <span class="mb-2 block text-xs font-semibold text-muted">{t("shell.projectNav")}</span>
-          {#each projectNav as item (item.to)}
+          {#each coreNav as item (item.to)}
             <NavLink
               to={item.to}
               class="flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-sm border border-transparent px-3 text-left text-sm text-secondary hover:bg-surface-hover hover:text-text"
@@ -574,9 +663,41 @@
               {/snippet}
             </NavLink>
           {/each}
+
+          <div class="mt-3">
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between rounded-sm px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-surface-hover hover:text-text"
+              aria-expanded={projectConfigExpanded}
+              onclick={() => { projectConfigExpanded = !projectConfigExpanded; }}
+            >
+              <span>{t("onboarding.navProjectConfig")}</span>
+              {#if projectConfigExpanded}
+                <ChevronDown size={13} aria-hidden="true" />
+              {:else}
+                <ChevronRight size={13} aria-hidden="true" />
+              {/if}
+            </button>
+            {#if projectConfigExpanded}
+              <div class="mt-1 grid gap-0.5 pl-1">
+                {#each projectConfigNav as item (item.to)}
+                  <NavLink
+                    to={item.to}
+                    class="flex min-h-8 w-full cursor-pointer items-center gap-2.5 rounded-sm border border-transparent px-2.5 text-left text-xs text-muted hover:bg-surface-hover hover:text-text"
+                    activeClass="border-border bg-surface font-semibold !text-text shadow-[inset_3px_0_0_0_var(--color-accent),0_1px_2px_var(--color-shadow)]"
+                  >
+                    {#snippet children(_state)}
+                      <item.icon size={15} aria-hidden="true" />
+                      <span class="min-w-0 truncate">{item.label}</span>
+                    {/snippet}
+                  </NavLink>
+                {/each}
+              </div>
+            {/if}
+          </div>
         </nav>
-        <nav class="mt-5 grid gap-1" aria-label={t("shell.local")}>
-          <span class="mb-2 block text-xs font-semibold text-muted">{t("shell.local")}</span>
+        <nav class="mt-4 grid gap-1" aria-label={t("onboarding.navAiTeam")}>
+          <span class="mb-1 block px-2.5 text-xs font-medium text-muted">{t("onboarding.navAiTeam")}</span>
           {#each localNav as item (item.to)}
             <NavLink
               to={item.to}
@@ -585,22 +706,30 @@
             >
               {#snippet children(_state)}
                 <item.icon size={17} aria-hidden="true" />
-                <span class="min-w-0 truncate">{item.label}</span>
+                <span class="min-w-0 flex-1 truncate">{item.label}</span>
+                {#if item.to === "/agents" && agents.isSuccess && !hasAnyConfiguredAgent}
+                  <span
+                    class="size-2 shrink-0 rounded-full bg-warning"
+                    title={t("onboarding.homeModelNeeded")}
+                    aria-label={t("onboarding.homeModelNeeded")}
+                  ></span>
+                {/if}
               {/snippet}
             </NavLink>
           {/each}
         </nav>
       </div>
-      <nav class="grid shrink-0 gap-1 border-t border-border pt-3" aria-label={t("shell.system")}>
+      <nav class="grid shrink-0 grid-cols-3 gap-1 border-t border-border pt-2.5" aria-label={t("shell.system")}>
         {#each globalNav as item (item.to)}
           <NavLink
             to={item.to}
-            class="flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-sm border border-transparent px-3 text-left text-sm text-secondary hover:bg-surface-hover hover:text-text"
-            activeClass="border-border bg-surface font-semibold !text-text shadow-[inset_3px_0_0_0_var(--color-accent),0_1px_2px_var(--color-shadow)]"
+            title={item.label}
+            class="flex min-h-8 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-sm border border-transparent px-1 py-1 text-center text-[11px] text-muted hover:bg-surface-hover hover:text-text"
+            activeClass="border-border bg-surface font-semibold !text-text"
           >
             {#snippet children(_state)}
-              <item.icon size={17} aria-hidden="true" />
-              <span class="min-w-0 truncate">{item.label}</span>
+              <item.icon size={14} aria-hidden="true" />
+              <span class="max-w-full truncate">{item.label}</span>
             {/snippet}
           </NavLink>
         {/each}
@@ -677,7 +806,7 @@
       </div>
     </main>
     <nav
-      class="hidden grid-cols-6 border-t border-border bg-surface max-md:grid [grid-area:mobile-nav]"
+      class="hidden grid-cols-6 border-t border-border bg-surface pb-[env(safe-area-inset-bottom)] max-md:grid [grid-area:mobile-nav]"
       aria-label={t("shell.projectNav")}
     >
       {#each projectNav.slice(0, 5) as item (item.to)}
@@ -714,7 +843,17 @@
         onclick={() => (moreOpen = false)}
       ></button>
       <div
+        role="dialog"
+        tabindex="-1"
+        aria-label={t("shell.more")}
         class="fixed inset-x-0 bottom-[58px] z-50 hidden border-t border-border bg-surface p-2 shadow-raised max-md:block"
+        onkeydown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            moreOpen = false;
+          }
+        }}
       >
         <div class="mb-2 flex gap-2 border-b border-border pb-2">
           <Button
@@ -728,7 +867,7 @@
               onclick={() => openPjManage(selectedProjectId)}>{t("shell.manageProject")}</Button
             >{/if}
         </div>
-        <div class="grid grid-cols-3 gap-1">
+        <div class="grid grid-cols-2 gap-1">
           {#each [...localNav, ...projectNav.slice(5), ...globalNav] as item (item.to)}
             <NavLink
               to={item.to}
@@ -756,21 +895,39 @@
       onclick={closePanels}
     ></button>
     <div
+      bind:this={projectPanelEl}
       class="fixed z-50 overflow-y-auto rounded-md border border-border bg-surface p-1.5 shadow-raised"
       style={`left:${popup.left}px;top:${popup.top}px;width:${popup.width}px;max-height:calc(100dvh - ${popup.top + 16}px)`}
       role="dialog"
+      tabindex="-1"
       aria-label={t("shell.selectProject")}
+      onkeydown={handleProjectPanelKeydown}
     >
+      {#if projectItems.length > 5}
+        <div class="mb-1.5 px-1 pt-0.5">
+          <Input
+            bind:ref={projectSearchInput}
+            controlSize="sm"
+            type="search"
+            bind:value={projectFilter}
+            placeholder={t("shell.selectProject")}
+            aria-label={t("shell.selectProject")}
+          />
+        </div>
+      {/if}
       {#if !selectedComputerId}
         <p class="px-2.5 py-2 text-xs text-muted">{t("shell.selectComputerFirst")}</p>
       {:else if !projectItems.length}
         <p class="px-2.5 py-2 text-xs text-muted">{t("shell.noProjects")}</p>
+      {:else if !filteredProjects.length}
+        <p class="px-2.5 py-2 text-xs text-muted">{t("search.noResults")}</p>
       {/if}
-      {#each projectItems as item (item.id)}
+      {#each filteredProjects as item (item.id)}
         <div class="flex items-center gap-1" data-project-id={item.id} data-default-project={item.is_default || undefined}>
           <button
             class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-left text-sm text-text hover:bg-surface-hover"
             type="button"
+            data-project-option
             aria-pressed={item.id === selectedProjectId}
             onclick={() => {
               if (changeProject(item.id)) closePanels();
@@ -808,7 +965,7 @@
   {/if}
 
   {#if pjCreateOpen}
-    <Modal title={t("shell.newProject")} onClose={() => (pjCreateOpen = false)}>
+    <Modal title={t("shell.newProject")} initialFocus="input" onClose={() => (pjCreateOpen = false)}>
       {#if createProject.error}<ErrorNotice error={createProject.error} />{/if}
       <form
         class="grid gap-4"
@@ -847,6 +1004,7 @@
     <Modal
       title={t("shell.manageProject")}
       description={managedProject.name}
+      initialFocus="input"
       onClose={closeProjectManager}
     >
       {#if updateProject.error || deleteProject.error}<ErrorNotice
@@ -884,7 +1042,7 @@
               onclick={closeProjectManager}>{t("common.cancel")}</Button
             >
             <Button type="submit" variant="primary"
-              disabled={updateProject.isPending}>{t("common.save")}</Button
+              disabled={!pjFormName.trim() || updateProject.isPending}>{t("common.save")}</Button
             >
           </div>
         </div>

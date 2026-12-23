@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,18 +116,37 @@ func (a *API) listAgentServices(c *gin.Context) {
 	respond(c, http.StatusOK, domain.Page[domain.AgentService]{Items: items}, 0)
 }
 
+type agentProbeRestorer interface {
+	GetAgentService(context.Context, string, string) (domain.AgentService, error)
+	RestoreAgentServiceStatus(context.Context, string, string, int64, string) error
+}
+
 func (a *API) probeAgentService(c *gin.Context) {
-	item, err := a.store.RequestAgentProbe(c.Request.Context(), authenticatedUser(c).ID, c.Param("service_id"))
+	userID := authenticatedUser(c).ID
+	serviceID := c.Param("service_id")
+	var previousStatus string
+	restorer, canRestore := a.store.(agentProbeRestorer)
+	if canRestore {
+		if prev, err := restorer.GetAgentService(c.Request.Context(), userID, serviceID); err == nil {
+			previousStatus = prev.Status
+		}
+	}
+	item, err := a.store.RequestAgentProbe(c.Request.Context(), userID, serviceID)
 	if err != nil {
 		respondError(c, err)
 		return
 	}
 	if prober, ok := a.runtime.(interface{ Probe(context.Context) error }); ok {
 		if err := prober.Probe(c.Request.Context()); err != nil {
+			if canRestore {
+				restoreCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = restorer.RestoreAgentServiceStatus(restoreCtx, userID, item.ID, item.Version, previousStatus)
+			}
 			respondError(c, err)
 			return
 		}
-		services, err := a.store.ListAgentServices(c.Request.Context(), authenticatedUser(c).ID, item.ComputerID)
+		services, err := a.store.ListAgentServices(c.Request.Context(), userID, item.ComputerID)
 		if err != nil {
 			respondError(c, err)
 			return
@@ -189,11 +211,102 @@ func (a *API) recycleIdleProgrammingTool(c *gin.Context) {
 	respond(c, http.StatusOK, item, 0)
 }
 
+func decodeAuditPageCursor(raw string) (time.Time, string, bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, "", false, nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil || len(payload) > 1024 {
+		return time.Time{}, "", false, domain.Invalid("invalid cursor")
+	}
+	var parsed struct {
+		OccurredAt string `json:"occurred_at"`
+		ID         string `json:"id"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&parsed); err != nil || parsed.ID == "" || len(parsed.ID) > 256 {
+		return time.Time{}, "", false, domain.Invalid("invalid cursor")
+	}
+	occurredAt, err := time.Parse(time.RFC3339Nano, parsed.OccurredAt)
+	if err != nil {
+		return time.Time{}, "", false, domain.Invalid("invalid cursor")
+	}
+	return occurredAt.UTC(), parsed.ID, true, nil
+}
+
+func encodeAuditPageCursor(item domain.AuditEvent) string {
+	payload, _ := json.Marshal(struct {
+		OccurredAt string `json:"occurred_at"`
+		ID         string `json:"id"`
+	}{
+		OccurredAt: item.OccurredAt.UTC().Format(time.RFC3339Nano),
+		ID:         item.ID,
+	})
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+type auditEventPager interface {
+	ListAuditEventsPage(context.Context, string, string, string, *time.Time, string, int) ([]domain.AuditEvent, bool, error)
+}
+
 func (a *API) listAuditEvents(c *gin.Context) {
-	items, err := a.store.ListAuditEvents(c.Request.Context(), authenticatedUser(c).ID, c.Query("project_id"), c.Query("run_id"))
+	cursorTime, cursorID, hasCursor, err := decodeAuditPageCursor(c.Query("cursor"))
 	if err != nil {
 		respondError(c, err)
 		return
 	}
-	respond(c, http.StatusOK, domain.Page[domain.AuditEvent]{Items: items}, 0)
+	limit := 500
+	hasExplicitLimit := false
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		parsed, parseErr := strconv.Atoi(rawLimit)
+		if parseErr != nil || parsed < 1 || parsed > 500 {
+			respondError(c, domain.Invalid("limit 必须在 1 到 500 之间"))
+			return
+		}
+		limit = parsed
+		hasExplicitLimit = true
+	}
+	userID := authenticatedUser(c).ID
+	projectID := c.Query("project_id")
+	runID := c.Query("run_id")
+	if pager, ok := a.store.(auditEventPager); ok {
+		var cursorPtr *time.Time
+		if hasCursor {
+			cursorPtr = &cursorTime
+		}
+		items, hasMore, pageErr := pager.ListAuditEventsPage(c.Request.Context(), userID, projectID, runID, cursorPtr, cursorID, limit)
+		if pageErr != nil {
+			respondError(c, pageErr)
+			return
+		}
+		page := domain.Page[domain.AuditEvent]{Items: items}
+		if hasMore && len(items) > 0 {
+			page.NextCursor = encodeAuditPageCursor(items[len(items)-1])
+		}
+		respond(c, http.StatusOK, page, 0)
+		return
+	}
+	items, err := a.store.ListAuditEvents(c.Request.Context(), userID, projectID, runID)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	if hasCursor {
+		filtered := make([]domain.AuditEvent, 0, len(items))
+		for _, item := range items {
+			t := item.OccurredAt.UTC()
+			if t.Before(cursorTime) || (t.Equal(cursorTime) && item.ID < cursorID) {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+	page := domain.Page[domain.AuditEvent]{Items: items}
+	if (hasExplicitLimit || hasCursor) && len(items) > limit {
+		page.Items = items[:limit]
+		page.NextCursor = encodeAuditPageCursor(page.Items[len(page.Items)-1])
+	}
+	respond(c, http.StatusOK, page, 0)
 }

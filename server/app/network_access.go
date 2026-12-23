@@ -15,6 +15,7 @@ import (
 
 	"github.com/teamva-ai/teamva/server/internal/domain"
 	"github.com/teamva-ai/teamva/server/internal/httpapi"
+	"github.com/teamva-ai/teamva/server/internal/relay"
 	"github.com/teamva-ai/teamva/server/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -311,6 +312,7 @@ func (n *networkAccess) Update(ctx context.Context, update httpapi.NetworkAccess
 }
 
 func (n *networkAccess) serveRemote(instance *remoteListener, w http.ResponseWriter, r *http.Request) {
+	r.Header.Del(relay.InternalHeader)
 	setLocalSecurityHeaders(w)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Teamva-Remote", "true")

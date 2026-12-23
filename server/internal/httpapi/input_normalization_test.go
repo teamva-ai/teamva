@@ -271,10 +271,13 @@ func TestInputNormalizationPreservesValidAndOmittedFields(t *testing.T) {
 	if issue.Title != f.issue.Title || !issue.WorktreeHint {
 		t.Fatalf("omitted Issue title changed: %+v", issue)
 	}
-	issue = decodeData[domain.Issue](t, request(t, f.router, http.MethodPatch, "/v1/issues/"+issue.ID, map[string]any{
+	request(t, f.router, http.MethodPatch, "/v1/issues/"+issue.ID, map[string]any{
 		"title": " \u2003\u3000\t", "status": "resolved", "expected_version": issue.Version,
+	}, f.auth, http.StatusBadRequest)
+	issue = decodeData[domain.Issue](t, request(t, f.router, http.MethodPatch, "/v1/issues/"+issue.ID, map[string]any{
+		"status": "resolved", "expected_version": issue.Version,
 	}, f.auth, http.StatusOK))
-	if issue.Title != "" || issue.Status != domain.IssueResolved || !issue.WorktreeHint {
-		t.Fatalf("empty Issue title must allow other valid updates: %+v", issue)
+	if issue.Title != f.issue.Title || issue.Status != domain.IssueResolved || !issue.WorktreeHint {
+		t.Fatalf("status update without title must preserve title: %+v", issue)
 	}
 }

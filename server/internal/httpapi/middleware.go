@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -124,7 +126,9 @@ func authenticate(api *API) gin.HandlerFunc {
 				sessionRotationInterval, sessionPreviousTokenTTL,
 			)
 			if err != nil {
-				api.clearBrowserCookie(c, sessionCookieName)
+				if isInvalidSessionError(err) {
+					api.clearBrowserCookie(c, sessionCookieName)
+				}
 				respondError(c, err)
 				c.Abort()
 				return
@@ -141,6 +145,18 @@ func authenticate(api *API) gin.HandlerFunc {
 		respondError(c, domain.Unauthorized("unauthenticated", "需要登录后访问"))
 		c.Abort()
 	}
+}
+
+func isInvalidSessionError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var domainErr *domain.Error
+	if !errors.As(err, &domainErr) {
+		return false
+	}
+	return domainErr.HTTPStatus == http.StatusUnauthorized || domainErr.HTTPStatus == http.StatusNotFound ||
+		domainErr.Code == "invalid_session" || domainErr.Code == "unauthenticated" || domainErr.Code == "not_found"
 }
 
 func (a *API) applyBrowserAuthentication(c *gin.Context, token string, authentication domain.SessionAuthentication) error {

@@ -8,11 +8,16 @@
   import type { Agent, AgentService, IssueWorkItemSpec } from "../lib/types";
   import ErrorNotice from "./ErrorNotice.svelte";
 
-  let { issueId, input, agents, services, items, plannedInput, validation, submitting, onChange, onCancel, onPlanningChange }:
+  let { issueId, input, agents, services, items, plannedInput, validation, submitting, submitAttempted = false, onChange, onCancel, onPlanningChange }:
     { issueId: string; input: string; agents: Agent[]; services: AgentService[]; items: IssueWorkItemSpec[];
-      plannedInput: string | null; validation?: WorkValidation; submitting: boolean;
+      plannedInput: string | null; validation?: WorkValidation; submitting: boolean; submitAttempted?: boolean;
       onChange: (items: IssueWorkItemSpec[], plannedInput: string | null) => void; onCancel: () => void;
       onPlanningChange: (pending: boolean) => void } = $props();
+
+  let touchedTitles = $state<Record<string, boolean>>({});
+  const showValidationAlert = $derived(
+    Boolean(validation) && (validation !== "title" || submitAttempted || items.some((item) => touchedTitles[item.key]))
+  );
 
   const executors = $derived(agents.filter(canMentionAgent));
   const planners = $derived(workPlannerAgents(agents, services));
@@ -135,7 +140,12 @@
           </Select>
         </Field>
         <Field label={t("issueWork.workTitle")}>
-          <Input value={item.title} oninput={(event) => change(index, { title: event.currentTarget.value })} aria-invalid={!item.title.trim() || Array.from(item.title).length > 120} />
+          <Input
+            value={item.title}
+            oninput={(event) => change(index, { title: event.currentTarget.value })}
+            onblur={() => { touchedTitles[item.key] = true; }}
+            aria-invalid={(submitAttempted || Boolean(touchedTitles[item.key])) && (!item.title.trim() || Array.from(item.title).length > 120) ? true : undefined}
+          />
         </Field>
       </FieldGroup>
       <details>
@@ -160,7 +170,7 @@
       <Button controlSize="sm" class="justify-self-end" aria-label={t("issueWork.remove", { index: index + 1 })} disabled={submitting || Boolean(referencedBy.length)} onclick={() => remove(index)}>{t("common.delete")}</Button>
     </fieldset>
   {/each}
-  {#if validation}<p class="m-0 text-xs text-danger" role="alert">{t(`issueWork.${validation === "title" ? "titleError" : validation === "instruction" ? "instructionError" : validation}`)}</p>{/if}
+  {#if showValidationAlert && validation}<p class="m-0 text-xs text-danger" role="alert">{t(`issueWork.${validation === "title" ? "titleError" : validation === "instruction" ? "instructionError" : validation}`)}</p>{/if}
   <Button controlSize="sm" class="justify-self-start" disabled={submitting || items.length >= maximumIssueWorkItems} onclick={() => onChange([...items, newIssueWorkItem(items[0]?.agent_id ?? executors[0]?.id ?? "")], plannedInput)}>{t("issueWork.add")}</Button>
 </section>
 

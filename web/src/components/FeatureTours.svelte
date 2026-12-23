@@ -3,7 +3,7 @@
   import { CircleHelp, Pause, Play, RotateCcw } from "lucide-svelte";
   import { onMount, untrack } from "svelte";
   import { api } from "../lib/api";
-  import { localeInfo } from "../lib/i18n.svelte";
+  import { localeInfo, t } from "../lib/i18n.svelte";
   import { queryClient } from "../lib/query";
   import { featureTourForPath, featureTourQueryKey, mergeFeatureTourState, parseFeatureTourState, type FeatureTourId, type FeatureTourState } from "../lib/featureTours";
   import { featureTourTranslations } from "../locales/featureTours";
@@ -11,7 +11,7 @@
   import Modal from "../ui/Modal.svelte";
   import FeatureTourAnimation from "./FeatureTourAnimation.svelte";
 
-  let { userId, path, enabled }: { userId: string; path: string; enabled: boolean } = $props();
+  let { userId, path, enabled, autoOpen = true }: { userId: string; path: string; enabled: boolean; autoOpen?: boolean } = $props();
   const text = $derived(featureTourTranslations[localeInfo.value]);
   const currentTour = $derived(featureTourForPath(path));
   let visibleTour = $state<FeatureTourId | null>(null);
@@ -80,7 +80,7 @@
     // observer must stay subscribed through a fast close + query completion.
     const loaded = history.isSuccess;
     const serverSeen = history.data?.seen;
-    if (!enabled || !observing || !currentTour || visibleTour || otherModalOpen || !loaded || !serverSeen ||
+    if (!autoOpen || !enabled || !observing || !currentTour || visibleTour || otherModalOpen || !loaded || !serverSeen ||
       serverSeen.includes(currentTour) || locallySeen.includes(currentTour)) return;
     // The animation only exists after it is actually presented, never while
     // setup, a business dialog or an unresolved deep link still owns the UI.
@@ -137,11 +137,20 @@
       <ol class="tour-steps">
         {#each guide.steps as step, index}<li><span aria-hidden="true">{index + 1}</span>{step}</li>{/each}
       </ol>
+      {#if failedSaves.includes(visibleTour)}
+        <div class="tour-save-error-row" role="status">
+          <p class="tour-save-error">{text.saveFailed}</p>
+          <Button type="button" controlSize="sm" onclick={() => { if (visibleTour) void remember(visibleTour); }}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      {/if}
+    </div>
+    {#snippet footer()}
       <div class="tour-actions">
         <Button type="button" variant="primary" data-tour-acknowledge onclick={close}>{text.acknowledge}</Button>
       </div>
-      {#if failedSaves.includes(visibleTour)}<p class="tour-save-error" role="status">{text.saveFailed}</p>{/if}
-    </div>
+    {/snippet}
   </Modal>
 {/if}
 
@@ -153,13 +162,14 @@
   .tour-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; list-style:none; margin:0; padding:0; }
   .tour-steps li { display:flex; align-items:flex-start; gap:7px; min-width:0; color:var(--color-text); font-size:0.75rem; line-height:1.5; }
   .tour-steps li span { display:grid; place-items:center; flex-shrink:0; width:19px; height:19px; border-radius:50%; color:var(--color-accent-text); background:var(--color-accent-subtle); font-size:0.6875rem; font-variant-numeric:tabular-nums; }
-  .tour-actions { display:flex; justify-content:flex-end; margin-top:auto; }
+  .tour-actions { display:flex; justify-content:flex-end; width:100%; }
+  .tour-save-error-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
   .tour-save-error { margin:0; color:var(--color-warning); font-size:0.75rem; line-height:1.5; }
   @media(max-width:639px) {
     .tour-visual { min-height:260px; }
     .tour-playback { top:8px; right:8px; }
     .tour-explanation { min-height:180px; gap:12px; padding-top:16px; }
-    .tour-steps { gap:8px; }
-    .tour-steps li { gap:5px; }
+    .tour-steps { grid-template-columns:1fr; gap:8px; }
+    .tour-steps li { gap:6px; }
   }
 </style>

@@ -106,6 +106,7 @@ type IssueComment struct {
 	Status        string          `json:"status"` // working | published | failed
 	EditedAt      *time.Time      `json:"edited_at,omitempty"`
 	WorkItems     []IssueWorkItem `json:"work_items,omitempty"`
+	PlanMode      bool            `json:"-"`
 }
 
 // IssueWorkItem keeps the confirmed instruction immutable; execution fields are

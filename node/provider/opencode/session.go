@@ -201,13 +201,15 @@ func (c *Client) prepareSession(ctx context.Context, request provider.RunRequest
 		map[string]any{"permissions": c.permissionRules(request)}, nil); err != nil {
 		return "", usageTotals{}, err
 	}
-	if session.Data.Model == nil {
+	if session.Data.Model == nil || request.Model != "" {
 		model, err := c.resolveModel(ctx, request)
 		if err != nil {
 			return "", usageTotals{}, err
 		}
-		if err := c.requestJSON(ctx, http.MethodPost, path+"/model", map[string]any{"model": model}, nil); err != nil {
-			return "", usageTotals{}, err
+		if session.Data.Model == nil || *session.Data.Model != model {
+			if err := c.requestJSON(ctx, http.MethodPost, path+"/model", map[string]any{"model": model}, nil); err != nil {
+				return "", usageTotals{}, err
+			}
 		}
 	}
 	return sessionID, baseline, nil

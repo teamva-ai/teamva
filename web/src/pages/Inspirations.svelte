@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Input, Select } from "../ui";
+  import { Button, Input, Select, hasOpenModal } from "../ui";
   import { createQuery } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
   import { Bot, Lightbulb, Plus, Search, Trash2, X } from "lucide-svelte";
@@ -38,18 +38,30 @@
     queryFn: ({ queryKey, signal }) =>
       api(`/inspirations/groups?${new URLSearchParams({ search: String(queryKey[1]), status: String(queryKey[2]) })}`, { signal }),
     refetchOnWindowFocus: false,
-    refetchInterval: 2_000
+    refetchInterval: 15_000
   }));
   // Cards are paginated inside group components. Invalidate their existing
-  // queries on the page poll rather than remounting them (or the editor).
+  // queries only when group counts/metadata actually change for the current filter.
+  let lastGroupsKey = "";
+  let lastGroupsSignature = "";
   $effect(() => {
-    if (groups.dataUpdatedAt) void queryClient.invalidateQueries({ queryKey: ["inspirations"] });
+    const items = groups.data?.items;
+    if (!items) return;
+    const key = `${appliedSearch}\0${status}`;
+    const signature = items
+      .map((item) => `${item.project_id}:${item.total}:${item.completed}:${item.project_name}:${item.project_deleted}`)
+      .join("|");
+    if (lastGroupsKey === key && lastGroupsSignature && signature !== lastGroupsSignature) {
+      void queryClient.invalidateQueries({ queryKey: ["inspirations"] });
+    }
+    lastGroupsKey = key;
+    lastGroupsSignature = signature;
   });
   const selectedNote = createQuery<Inspiration>(() => ({
     queryKey: ["inspiration-detail", selected?.id],
     queryFn: ({ queryKey, signal }) => api(`/inspirations/${encodeURIComponent(String(queryKey[1]))}`, { signal }),
     enabled: Boolean(panel && selected),
-    refetchInterval: 2_000,
+    refetchInterval: tab === "edit" ? false : 15_000,
     refetchOnWindowFocus: false
   }));
   $effect(() => {
@@ -138,6 +150,8 @@
     }
   }
   async function showAssistant() {
+    if (busy) return;
+    busy = true;
     const route = location.search;
     try {
       await flush();
@@ -147,16 +161,24 @@
       assistantMounted = true;
     } catch (e) {
       if (active && location.search === route) error = e;
+    } finally {
+      busy = false;
     }
   }
   async function close() {
+    if (busy) return;
+    busy = true;
     const route = location.search;
     try {
       await flush();
       if (!active || location.search !== route) return;
       panel = false;
+      selected = null;
+      setQueryParam("note", null, true);
     } catch (e) {
       if (active && location.search === route) error = e;
+    } finally {
+      busy = false;
     }
   }
   async function reload() {
@@ -202,7 +224,9 @@
   $effect(() => {
     const params = new URLSearchParams(location.search);
     const id = params.get("note");
-    if (id && id !== selected?.id && id !== appliedLink && !busy) {
+    if (!id) {
+      appliedLink = "";
+    } else if (id !== selected?.id && id !== appliedLink && !busy) {
       appliedLink = id;
       void choose(id);
     }
@@ -212,7 +236,43 @@
       assistantMounted = true;
     }
   });
+  function handlePanelTabKeydown(event: KeyboardEvent) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next: "edit" | "assistant" =
+      event.key === "Home"
+        ? (selected ? "edit" : "assistant")
+        : event.key === "End"
+          ? "assistant"
+          : tab === "edit"
+            ? "assistant"
+            : selected
+              ? "edit"
+              : "assistant";
+    if (next === "edit" && selected) {
+      tab = "edit";
+      document.getElementById("inspiration-tab-edit")?.focus();
+    } else if (next === "assistant" && !busy) {
+      void showAssistant();
+      document.getElementById("inspiration-tab-assistant")?.focus();
+    }
+  }
+  function isNarrowDrawerViewport(): boolean {
+    if (typeof window === "undefined") return false;
+    if (typeof matchMedia === "function") return matchMedia("(max-width: 1100px)").matches;
+    return window.innerWidth <= 1100;
+  }
 </script>
+
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === "Escape" && panel && !busy && !deleting && !hasOpenModal() && isNarrowDrawerViewport()) {
+      event.preventDefault();
+      event.stopPropagation();
+      void close();
+    }
+  }}
+/>
 
 <div class="flex h-full min-h-0 flex-col" data-inspirations>
   <header
@@ -283,6 +343,14 @@
       </div>
     </section>
     {#if panel}
+      <div
+        role="presentation"
+        aria-hidden="true"
+        class="fixed inset-0 z-40 hidden bg-backdrop max-[1100px]:block"
+        onclick={() => {
+          if (!busy) void close();
+        }}
+      ></div>
       <aside
         class="flex w-[min(48%,620px)] min-w-[360px] shrink-0 flex-col border-l border-border bg-surface max-[1100px]:fixed max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 max-[1100px]:w-[min(100vw,620px)] max-[1100px]:min-w-0 max-[1100px]:shadow-xl"
         aria-label={t("inspirations.title")}
@@ -290,21 +358,32 @@
         <header class="flex items-center gap-2 border-b border-border px-3 py-2">
           <div role="tablist" aria-label={t("inspirations.title")} class="flex flex-1 gap-1">
             <button
+              id="inspiration-tab-edit"
+              type="button"
               role="tab"
+              tabindex={tab === "edit" ? 0 : -1}
               aria-selected={tab === "edit"}
-              class="rounded px-3 py-2 text-xs"
-              class:bg-surface-subtle={tab === "edit"}
+              class="cursor-pointer rounded px-3 py-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 {tab === 'edit'
+                ? 'bg-surface-subtle font-semibold text-text'
+                : 'text-muted hover:bg-surface-hover hover:text-text'}"
               disabled={!selected}
+              onkeydown={handlePanelTabKeydown}
               onclick={() => (tab = "edit")}>{t("inspirations.edit")}</button
             ><button
+              id="inspiration-tab-assistant"
+              type="button"
               role="tab"
+              tabindex={tab === "assistant" ? 0 : -1}
               aria-selected={tab === "assistant"}
-              class="rounded px-3 py-2 text-xs"
-              class:bg-surface-subtle={tab === "assistant"}
+              class="cursor-pointer rounded px-3 py-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 {tab === 'assistant'
+                ? 'bg-surface-subtle font-semibold text-text'
+                : 'text-muted hover:bg-surface-hover hover:text-text'}"
+              disabled={busy}
+              onkeydown={handlePanelTabKeydown}
               onclick={showAssistant}>{t("inspirations.assistant")}</button
             >
           </div>
-          {#if selected}<Button
+          {#if selected && tab === "edit"}<Button
               type="button" controlSize="sm" icon variant="danger"
               aria-label={t("inspirations.delete")}
               disabled={busy}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/teamva-ai/teamva/server/internal/domain"
 )
@@ -23,18 +24,50 @@ func decodeAssistantTool(payload map[string]any, target any) error {
 	return nil
 }
 
+// ValidateAssistantToolScope enforces strict per-session read tool isolation
+// between work_history and inspirations assistant sessions.
+func ValidateAssistantToolScope(scope, tool string) error {
+	switch domain.AssistantScope(scope) {
+	case domain.AssistantInspirations:
+		switch tool {
+		case "inspiration_list", "inspirations_list", "inspiration_get":
+			return nil
+		default:
+			return domain.Forbidden("assistant_scope_forbidden", "灵感助手会话仅允许检索灵感列表和已保存内容")
+		}
+	case domain.AssistantWorkHistory:
+		switch tool {
+		case "work_records_query", "work_records_list", "work_record_get", "work_history_read":
+			return nil
+		default:
+			return domain.Forbidden("assistant_scope_forbidden", "工作记录助手会话仅允许检索工作记录与历史")
+		}
+	default:
+		return domain.Forbidden("assistant_scope_forbidden", "助手会话作用域无效")
+	}
+}
+
 // Owner comes exclusively from the persisted Run. The dispatcher exposes this
 // read-only tool contract; it does not accept SQL, filesystem paths or user IDs.
-func (s *SQLite) ExecuteWorkReadTool(ctx context.Context, userID, tool string, payload map[string]any) (map[string]any, error) {
+func (s *SQLite) ExecuteWorkReadTool(ctx context.Context, userID, tool string, payload map[string]any, sessionID ...string) (map[string]any, error) {
+	if len(sessionID) > 0 && strings.TrimSpace(sessionID[0]) != "" {
+		session, err := getAssistantSession(ctx, s.db, userID, strings.TrimSpace(sessionID[0]))
+		if err != nil {
+			return nil, domain.Forbidden("assistant_scope_forbidden", "助手会话不存在或无权访问")
+		}
+		if err := ValidateAssistantToolScope(string(session.Scope), tool); err != nil {
+			return nil, err
+		}
+	}
 	switch tool {
-	case "inspiration_list":
+	case "inspiration_list", "inspirations_list":
 		var query domain.InspirationQuery
 		if err := decodeAssistantTool(payload, &query); err != nil {
 			return nil, err
 		}
 		page, err := s.ListInspirations(ctx, userID, query)
 		return map[string]any{"items": page.Items, "total": page.Total}, err
-	case "work_records_query":
+	case "work_records_query", "work_records_list":
 		var query domain.WorkQuery
 		if err := decodeAssistantTool(payload, &query); err != nil {
 			return nil, err

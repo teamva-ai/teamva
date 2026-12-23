@@ -118,7 +118,7 @@ export function projectActivityRunEvent(
   const sequence = typeof source.seq === "number" && Number.isSafeInteger(source.seq)
     ? source.seq
     : Number.NaN;
-  if (!id || !runId || !eventType || !occurredAt || sequence < 1 ||
+  if (!id || !runId || !eventType || !occurredAt || !Number.isInteger(sequence) || sequence < 1 ||
     (expectedRunId && runId !== expectedRunId)) return undefined;
 
   let sourcePayload = record(source.payload) ?? {};

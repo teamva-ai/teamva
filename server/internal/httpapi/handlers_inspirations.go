@@ -10,6 +10,12 @@ import (
 
 func inspirationQuery(c *gin.Context) (domain.InspirationQuery, bool) {
 	q := domain.InspirationQuery{Search: c.Query("search"), Status: c.Query("status")}
+	if cursorOffset, hasCursor, err := decodeOffsetPageCursor(c.Query("cursor")); err != nil {
+		respondError(c, err)
+		return q, false
+	} else if hasCursor {
+		q.Offset = cursorOffset
+	}
 	if values, exists := c.Request.URL.Query()["project_id"]; exists {
 		// An explicitly empty project ID selects the ungrouped section.
 		q.ProjectID = &values[0]

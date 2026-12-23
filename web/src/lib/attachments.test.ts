@@ -18,7 +18,8 @@ describe("image attachments", () => {
     expect(validateImageAttachmentFile({ type: "image/svg+xml", size: 20 }, 0, 0)).toBe("unsupported");
     expect(validateImageAttachmentFile({ type: "image/png", size: maximumImageAttachmentBytes + 1 }, 0, 0)).toBe("too_large");
     expect(validateImageAttachmentFile({ type: "image/png", size: 1 }, 4, 0)).toBe("too_many");
-    expect(validateImageAttachmentFile({ type: "image/png", size: 400 * 1024 }, 1, 400 * 1024)).toBe("total_too_large");
+    expect(validateImageAttachmentFile({ type: "image/png", size: 5 * 1024 * 1024 }, 1, 4 * 1024 * 1024)).toBe("too_large");
+    expect(validateImageAttachmentFile({ type: "image/png", size: 4 * 1024 * 1024 }, 2, 5 * 1024 * 1024)).toBe("total_too_large");
     expect(validateImageAttachmentFile({ type: "image/png", size: 20 }, 0, 0)).toBeUndefined();
   });
 });

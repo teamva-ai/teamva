@@ -106,15 +106,20 @@ export function saveComposerDraft(key: string, input: ComposerDraftInput): Compo
   const previous = readComposerDraft(key);
   const mentions = input.mentions?.map((item) => ({ ...item })) ?? [];
   const attachments = input.attachments?.map((item) => ({ ...item })) ?? [];
+  const goalArmed = input.goalArmed ?? false;
   const workItems = copyIssueWorkItems(input.workItems ?? []);
   const mode = input.mode ?? "comment";
   const workPlanInput = input.workPlanInput ?? null;
   if (!canRetainDraftAttachments(key, attachments)) throw new Error("draft_image_budget_exceeded");
+  const attachmentKey = (items: PendingComposerAttachment[]) =>
+    JSON.stringify(items.map((item) => [item.id, item.filename, item.mimeType, item.size]));
   const textChanged = input.text !== previous.text || JSON.stringify(mentions) !== JSON.stringify(previous.mentions) ||
     mode !== previous.mode || JSON.stringify(workItems) !== JSON.stringify(previous.workItems) || workPlanInput !== previous.workPlanInput;
+  const payloadChanged = textChanged || goalArmed !== previous.goalArmed ||
+    attachmentKey(attachments) !== attachmentKey(previous.attachments);
   const draft: ComposerDraft = {
-    text: input.text, mentions, attachments, goalArmed: input.goalArmed ?? false,
-    mode, workItems, workPlanInput, idempotencyKey: textChanged ? "" : previous.idempotencyKey,
+    text: input.text, mentions, attachments, goalArmed,
+    mode, workItems, workPlanInput, idempotencyKey: payloadChanged ? "" : previous.idempotencyKey,
     textRevision: textChanged ? nextRevision++ : previous.textRevision,
     submitting: pending.has(key)
   };

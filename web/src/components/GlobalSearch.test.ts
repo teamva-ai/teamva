@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { queryClient } from "../lib/query";
+import Modal from "../ui/Modal.svelte";
 import GlobalSearchTestHost from "./GlobalSearchTestHost.svelte";
 import { navigate } from "../lib/router.svelte";
 import { t } from "../lib/i18n.svelte";
@@ -145,5 +147,50 @@ describe("global search", () => {
     expect(requests[0].signal?.aborted).toBe(true);
     await fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("refuses Command+K while a Modal is open and closes on Escape from non-input elements inside the dialog", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      data: { items: [], truncated: false }
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    render(GlobalSearchTestHost);
+
+    const modalHost = document.createElement("div");
+    document.body.appendChild(modalHost);
+    const modalInstance = mount(Modal, {
+      target: modalHost,
+      props: {
+        title: "Blocking modal",
+        onClose: () => {},
+        children: createRawSnippet(() => ({ render: () => "<p>Modal body</p>" }))
+      }
+    });
+    flushSync();
+    try {
+      await fireEvent.keyDown(document, { key: "k", metaKey: true });
+      expect(screen.queryByRole("dialog", { name: "Search this project" })).not.toBeInTheDocument();
+    } finally {
+      void unmount(modalInstance);
+      flushSync();
+      modalHost.remove();
+    }
+
+    await fireEvent.keyDown(document, { key: "k", metaKey: true });
+    const searchDialog = await screen.findByRole("dialog", { name: "Search this project" });
+    const closeBtn = within(searchDialog).getByRole("button", { name: t("common.close") });
+    closeBtn.focus();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    let propagatedToWindow = false;
+    const onWinKey = () => { propagatedToWindow = true; };
+    window.addEventListener("keydown", onWinKey);
+    try {
+      closeBtn.dispatchEvent(esc);
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search this project" })).not.toBeInTheDocument());
+      expect(esc.defaultPrevented).toBe(true);
+      expect(propagatedToWindow).toBe(false);
+    } finally {
+      window.removeEventListener("keydown", onWinKey);
+    }
+    expect(searchDialog).not.toBeInTheDocument();
   });
 });

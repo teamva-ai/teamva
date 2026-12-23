@@ -33,6 +33,17 @@ func readServerAddress(reader io.Reader) (string, error) {
 		// token could mistake a port truncated by the output bound for a real
 		// (different) port and disclose authentication to that endpoint.
 		lineBytes, err := buffered.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// Drain oversized log lines until their terminating newline without
+			// allocating beyond the 64 KiB buffer.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = buffered.ReadSlice('\n')
+			}
+			if err != nil {
+				break
+			}
+			continue
+		}
 		if err != nil {
 			break
 		}

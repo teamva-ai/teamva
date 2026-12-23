@@ -31,6 +31,8 @@ type Client struct {
 	protectedPaths       []string
 	readOnly             bool
 	disableTools         bool
+	computerUse          bool
+	mcpServers           map[string]json.RawMessage
 	systemPrompt         string
 
 	startMu      sync.Mutex
@@ -84,9 +86,10 @@ type pendingRPC struct {
 }
 
 type pendingApproval struct {
-	message rpcMessage
-	runID   string
-	epoch   uint64
+	message  rpcMessage
+	runID    string
+	epoch    uint64
+	inFlight bool
 }
 
 type rpcError struct {
@@ -146,7 +149,7 @@ func (c *Client) Diagnose(ctx context.Context) (adapter.CapabilityManifest, []no
 	started = time.Now()
 	output, err := providerprocess.CombinedOutput(ctx, exec.Command(resolved, "--version"), 1<<20)
 	if err != nil {
-		manifest.UnavailableReasonCode = "executable_not_found"
+		manifest.UnavailableReasonCode = "executable_failed"
 		detail := strings.TrimSpace(string(output))
 		if detail == "" {
 			detail = err.Error()
@@ -296,7 +299,22 @@ func (c *Client) run(ctx context.Context, request adapter.RunRequest, sink adapt
 	}
 	method := "thread/start"
 	params := threadStartParams(request, c.writableRepositories...)
-	params["config"] = codexRunConfig(request, carveouts...)
+	runCfg := codexRunConfig(request, carveouts...)
+	if managedServers, mcpErr := buildCodexMCPServersMap(c.mcpServers, c.computerUse, request.ReadOnly, request.DisableTools || c.disableTools, request.ApprovalMode); mcpErr != nil {
+		return adapter.NativeSession{}, mcpErr
+	} else if len(managedServers) > 0 {
+		existing, _ := runCfg["mcp_servers"].(map[string]any)
+		if existing == nil {
+			existing = map[string]any{}
+		}
+		for name, entry := range managedServers {
+			if _, exists := existing[name]; !exists {
+				existing[name] = entry
+			}
+		}
+		runCfg["mcp_servers"] = existing
+	}
+	params["config"] = runCfg
 	filesystem := params["config"].(map[string]any)["permissions"].(map[string]any)[codexPermissionProfile].(map[string]any)["filesystem"].(map[string]any)
 	for _, path := range gitMetadata {
 		filesystem[filepath.ToSlash(path)] = "write"
@@ -375,7 +393,7 @@ func threadStartParams(request adapter.RunRequest, writableRepositories ...strin
 		"cwd": request.CWD, "serviceName": "teamva",
 		"permissions":           codexPermissionProfile,
 		"runtimeWorkspaceRoots": codexRunWritableRoots(request, writableRepositories),
-		"approvalPolicy":        codexRunApprovalPolicy(),
+		"approvalPolicy":        codexRunApprovalPolicy(request.ReadOnly, request.ApprovalMode),
 		// Keep standalone New clients safe too. Write grants still come only
 		// from replaced runtimeWorkspaceRoots. Run config carries the confined
 		// shell temp environment; run() adds private-path read carveouts.
@@ -394,7 +412,7 @@ func turnStartParams(request adapter.RunRequest, threadID string, writableReposi
 		"cwd":                   request.CWD,
 		"permissions":           codexPermissionProfile,
 		"runtimeWorkspaceRoots": codexRunWritableRoots(request, writableRepositories),
-		"approvalPolicy":        codexRunApprovalPolicy(),
+		"approvalPolicy":        codexRunApprovalPolicy(request.ReadOnly, request.ApprovalMode),
 	}
 	if request.Model != "" {
 		params["model"] = request.Model
@@ -466,6 +484,8 @@ func (c *Client) Steer(ctx context.Context, runID, prompt string, attachments []
 }
 
 func (c *Client) VerifySession(ctx context.Context, sessionID string) (bool, error) {
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
 	if err := c.ensureStarted(ctx); err != nil {
 		return false, err
 	}
@@ -513,7 +533,9 @@ func (c *Client) ensureStarted(ctx context.Context) error {
 	c.mu.Unlock()
 
 	cmd := exec.Command(c.executable, "app-server", "--listen", "stdio://")
-	cmd.Env = append(cmd.Environ(), "CODEX_HOME="+c.configDir)
+	if c.configDir != "" {
+		cmd.Env = append(cmd.Environ(), "CODEX_HOME="+c.configDir)
+	}
 	stdinReader, stdin, err := os.Pipe()
 	if err != nil {
 		return err
@@ -665,8 +687,6 @@ func (c *Client) writeContextEpoch(ctx context.Context, expectedEpoch uint64, me
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stopClose := context.AfterFunc(ctx, func() { _ = stdin.Close() })
-	defer stopClose()
 	if deadline, ok := ctx.Deadline(); ok {
 		if writer, ok := stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			_ = writer.SetWriteDeadline(deadline)
@@ -860,8 +880,13 @@ func (c *Client) DecideApproval(ctx context.Context, decision adapter.ApprovalDe
 	state := c.active
 	pending, ok := c.approvals[decision.RequestID]
 	owned := ok && state != nil && state.request.RunID == decision.RunID && pending.runID == decision.RunID && pending.epoch == state.processEpoch && pending.epoch == c.processEpoch
+	if owned && pending.inFlight {
+		c.mu.Unlock()
+		return fmt.Errorf("codex approval %s is already being decided", decision.RequestID)
+	}
 	if owned {
-		delete(c.approvals, decision.RequestID)
+		pending.inFlight = true
+		c.approvals[decision.RequestID] = pending
 	}
 	c.mu.Unlock()
 	if state == nil || state.request.RunID != decision.RunID {
@@ -872,17 +897,31 @@ func (c *Client) DecideApproval(ctx context.Context, decision adapter.ApprovalDe
 	}
 	message := pending.message
 	var id any
-	if err := json.Unmarshal(message.ID, &id); err != nil {
-		return err
+	err := json.Unmarshal(message.ID, &id)
+	if err == nil {
+		err = c.writeContextEpoch(ctx, pending.epoch, map[string]any{
+			"id": id, "result": approvalResult(message, decision),
+		})
 	}
-	return c.writeContextEpoch(ctx, pending.epoch, map[string]any{
-		"id": id, "result": approvalResult(message, decision),
-	})
+	c.mu.Lock()
+	if cur, exists := c.approvals[decision.RequestID]; exists && cur.runID == pending.runID && cur.epoch == pending.epoch {
+		if err != nil {
+			cur.inFlight = false
+			c.approvals[decision.RequestID] = cur
+		} else {
+			delete(c.approvals, decision.RequestID)
+		}
+	}
+	c.mu.Unlock()
+	return err
 }
 
 func (c *Client) handleNotification(message rpcMessage, raw []byte) {
 	var params map[string]any
 	_ = json.Unmarshal(message.Params, &params)
+	if params == nil {
+		params = map[string]any{}
+	}
 	switch message.Method {
 	case "turn/started":
 		c.emit("run.started", message.Method, params, raw)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teamva-ai/teamva/node/provider"
+	nodeprotocol "github.com/teamva-ai/teamva/protocol/node"
 )
 
 //go:embed permission-guard/index.js
@@ -80,8 +81,20 @@ func (c *Client) permissionRules(request provider.RunRequest) []map[string]strin
 	c.mu.Lock()
 	sandboxReady := c.sandboxReady
 	c.mu.Unlock()
+	approvalMode := nodeprotocol.NormalizeApprovalMode(request.ApprovalMode)
+	shellEffect := "allow"
+	editEffect := "allow"
+	if !readOnly {
+		switch approvalMode {
+		case nodeprotocol.ApprovalModeAutoEdits:
+			shellEffect = "ask"
+		case nodeprotocol.ApprovalModeSupervised:
+			shellEffect = "ask"
+			editEffect = "ask"
+		}
+	}
 	if sandboxReady && !readOnly {
-		rules = append(rules, rule("shell", "*", "allow"), rule("subagent", "*", "allow"))
+		rules = append(rules, rule("shell", "*", shellEffect), rule("subagent", "*", shellEffect))
 	}
 	if readOnly {
 		// Also constrain a writable instance resumed as read-only: its already
@@ -105,7 +118,7 @@ func (c *Client) permissionRules(request provider.RunRequest) []map[string]strin
 		rules = append(rules, rule("read", "*.env", "ask"), rule("read", "*.env.*", "ask"),
 			rule("read", "*.env.example", "allow"))
 		if c.computerUse {
-			rules = append(rules, rule("open_computer_use_*", "*", "allow"))
+			rules = append(rules, rule("open-computer-use_*", "*", "allow"))
 		}
 	}
 	// Even a read-only Skill load is an explicit host-bound capability, not an
@@ -144,16 +157,16 @@ func (c *Client) permissionRules(request provider.RunRequest) []map[string]strin
 		}
 	}
 	if ancestorDepth >= 0 {
-		rules = append(rules, rule("edit", "*", "allow"), rule("edit", "/*", "deny"),
+		rules = append(rules, rule("edit", "*", editEffect), rule("edit", "/*", "deny"),
 			rule("edit", "?:/*", "deny"),
 			rule("edit", strings.Repeat("../", ancestorDepth+1)+"*", "deny"))
 	}
 	for _, root := range roots {
 		rel, err := filepath.Rel(cwd, root)
 		if err == nil && rel != "." && rel != ".." && !isAncestorRelative(rel) {
-			rules = append(rules, rule("edit", filepath.ToSlash(rel)+"/*", "allow"))
+			rules = append(rules, rule("edit", filepath.ToSlash(rel)+"/*", editEffect))
 		}
-		rules = append(rules, rule("edit", filepath.ToSlash(root)+"/*", "allow"),
+		rules = append(rules, rule("edit", filepath.ToSlash(root)+"/*", editEffect),
 			rule("external_directory", filepath.ToSlash(root)+"/*", "allow"))
 	}
 	// Even when CWD itself is writable, its IPC siblings belong to other Runs.

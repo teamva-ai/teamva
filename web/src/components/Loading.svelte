@@ -2,12 +2,12 @@
   import { LoaderCircle } from "lucide-svelte";
   import { t } from "../lib/i18n.svelte";
 
-  let { label, block = false }: { label?: string; block?: boolean } = $props();
+  let { label, block = false, fullScreen = false }: { label?: string; block?: boolean; fullScreen?: boolean } = $props();
   const text = $derived(label ?? (block ? t("common.loadingBlock") : t("common.loading")));
 </script>
 
 {#if block}
-  <!-- 内容区加载：骨架屏（匹配页面真实结构），非居中 spinner -->
+  <!-- Content skeleton matching the page structure instead of a centered spinner. -->
   <div class="mx-auto max-w-[1120px] py-6" role="status" aria-label={text}>
     <span class="sr-only">{text}</span>
     <div>
@@ -26,7 +26,7 @@
     </div>
   </div>
 {:else}
-  <div class="flex min-h-dvh flex-row items-center justify-center gap-2 py-8 text-sm text-secondary" role="status">
+  <div class="flex flex-row items-center justify-center gap-2 text-sm text-secondary {fullScreen ? 'min-h-dvh py-8' : 'py-12'}" role="status">
     <LoaderCircle class="animate-spin" size={18} aria-hidden="true" />
     {text}
   </div>

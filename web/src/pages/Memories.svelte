@@ -2,20 +2,21 @@
 <script lang="ts">
   import { Button, Input, Select, Textarea } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
-  import { Archive, ArchiveRestore, History, Plus, Save } from "lucide-svelte";
+  import { Archive, ArchiveRestore, ChevronDown, ChevronRight, History, Plus, Save } from "lucide-svelte";
   import { v4 as uuid } from "uuid";
   import { onDestroy } from "svelte";
   import { localeInfo, t } from "../lib/i18n.svelte";
   import { deepLinkTranslations } from "../locales/deepLink";
   import { api, APIError } from "../lib/api";
   import { queryClient } from "../lib/query";
+  import { toastSuccess } from "../lib/toast.svelte";
   import type { MemoryEntry, Page } from "../lib/types";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import EmptyState from "../components/EmptyState.svelte";
   import ErrorNotice from "../components/ErrorNotice.svelte";
   import Field from "../ui/Field.svelte";
   import Loading from "../components/Loading.svelte";
-  import Modal from "../ui/Modal.svelte";
+  import Modal, { hasOpenModal } from "../ui/Modal.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import { formatTime } from "../lib/helpers";
   import { location, setQueryParam } from "../lib/router.svelte";
@@ -35,7 +36,10 @@
   let archiveNeedsDecision = $state(false);
   let archiveSavePending = $state(false);
   let historyOpen = $state(false);
+  let expandedVersionId = $state<string | null>(null);
   let pendingView = $state<boolean | null>(null);
+  let searchQuery = $state("");
+  let kindFilter = $state("");
   const showArchived = $derived(new URLSearchParams(location.search).get("archived") === "true");
   let editTitle = $state("");
   let editContent = $state("");
@@ -90,9 +94,21 @@
     queryKey: ["memories", project?.id, showArchived],
     queryFn: ({ queryKey, signal }) => api<Page<MemoryEntry>>(`/projects/${encodeURIComponent(String(queryKey[1]))}/memories?archived=${queryKey[2]}`, { signal }),
     enabled: Boolean(project),
-    refetchInterval: 2_000
+    refetchInterval: createOpen ? false : 2_000
   }));
   const items = $derived((memories.data?.items ?? []).filter((item) => item.project_id === project?.id));
+  const filteredItems = $derived.by(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (kindFilter && item.kind !== kindFilter) return false;
+      if (!query) return true;
+      return (
+        item.title.toLowerCase().includes(query) ||
+        item.content.toLowerCase().includes(query) ||
+        item.key.toLowerCase().includes(query)
+      );
+    });
+  });
   const requestedMemoryId = $derived(new URLSearchParams(location.search).get("memory"));
   // The URL is the single selection source. An explicit but missing target
   // must never expose a different editable memory through a first-row fallback.
@@ -144,6 +160,7 @@
       if (selected.id !== editorMemoryId) {
         editorSession++;
         historyOpen = false;
+        expandedVersionId = null;
       }
       editorMemoryId = selected.id;
       editorVersion = selected.version;
@@ -204,12 +221,20 @@
       }
       queryClient.invalidateQueries({ queryKey: ["memories", saved.project_id] });
       queryClient.invalidateQueries({ queryKey: ["memory-versions", saved.id] });
+      toastSuccess(t("memories.saved"));
     }
   }));
   function saveMemory() {
     if (!project || !selected || editorMemoryId !== selected.id || editorProjectId !== project.id ||
-      showArchived || archive.isPending || update.isPending || !dirty) return;
+      showArchived || archive.isPending || update.isPending || !dirty || !editTitle.trim()) return;
     update.mutate(memoryDraft());
+  }
+  function handleEditorKeydown(event: KeyboardEvent) {
+    if (hasOpenModal()) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      saveMemory();
+    }
   }
   type ArchiveRequest = { item: MemoryEntry; session: number };
   const archive = createMutation<void, Error, ArchiveRequest>(() => ({
@@ -231,6 +256,7 @@
         ...current, items: current.items.filter((entry) => entry.id !== item.id)
       } : current);
       queryClient.invalidateQueries({ queryKey: ["memories", item.project_id] });
+      toastSuccess(t("memories.archived"));
     }
   }));
   function requestArchive() {
@@ -272,6 +298,7 @@
         ...current, items: [restored, ...(current?.items ?? []).filter((item) => item.id !== restored.id)]
       }));
       queryClient.invalidateQueries({ queryKey: ["memories", restored.project_id] });
+      toastSuccess(t("memories.restore"));
       if (!active || project?.id !== item.project_id || editorMemoryId !== item.id || editorSession !== session) return;
       changeView(false);
       setMemoryLink(restored.id, true);
@@ -281,13 +308,19 @@
   const createMemory = createMutation<MemoryEntry, Error, MemoryCreation>(() => ({
     mutationFn: (draft) =>
       api<MemoryEntry>(`/projects/${draft.projectId}/memories`, {
-        body: { key: draft.key.trim(), kind: draft.kind, content: draft.content, source_type: "user" }
+        body: {
+          key: draft.key.trim(),
+          kind: draft.kind,
+          content: draft.content,
+          source_type: "user"
+        }
       }),
     onSuccess: (created, draft) => {
       queryClient.setQueryData<Page<MemoryEntry>>(["memories", created.project_id, false], (current) => ({
         ...current, items: [created, ...(current?.items ?? []).filter((item) => item.id !== created.id)]
       }));
       queryClient.invalidateQueries({ queryKey: ["memories", created.project_id] });
+      toastSuccess(t("memories.saved"));
       if (!active || project?.id !== draft.projectId || selectionEpoch !== draft.epoch) return;
       createOpen = false;
       changeView(false);
@@ -295,7 +328,7 @@
       resetCreateDraft();
     }
   }));
-  const versions = createQuery<Page<{ id: string; version: number; title: string; created_at: string }>>(() => ({
+  const versions = createQuery<Page<{ id: string; version: number; title: string; content?: string; created_at: string }>>(() => ({
     queryKey: ["memory-versions", selected?.id, project?.id],
     queryFn: ({ queryKey, signal }) => api(`/projects/${encodeURIComponent(String(queryKey[2]))}/memories/${encodeURIComponent(String(queryKey[1]))}/versions`, { signal }),
     enabled: historyOpen && Boolean(selected)
@@ -309,11 +342,18 @@
     setQueryParam("memory", id, replace);
   }
 
+  function clearMutationErrors() {
+    update.reset();
+    archive.reset();
+    restore.reset();
+  }
+
   function select(id: string) {
     if (dirty && editorMemoryId && editorMemoryId !== id) {
       switchTarget = id;
       return;
     }
+    clearMutationErrors();
     unsavedChanges.allowChanges(() => setMemoryLink(id));
   }
 
@@ -324,6 +364,7 @@
   }
 
   function changeView(archived: boolean) {
+    clearMutationErrors();
     unsavedChanges.allowChanges(() => {
       setMemoryLink(null, true);
       setQueryParam("archived", archived ? "true" : null);
@@ -343,7 +384,13 @@
     return source;
   }
 
+  function isAutoGeneratedKey(key: string): boolean {
+    return /^memory-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key);
+  }
+
 </script>
+
+<svelte:window onkeydown={handleEditorKeydown} />
 
 <RequireProject>
   <div class="flex h-full min-h-0 flex-col">
@@ -360,18 +407,55 @@
     <Loading block />
   {:else}
     <section class="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)] overflow-hidden bg-surface max-md:grid-cols-1 max-md:grid-rows-[auto_minmax(0,1fr)]">
-      <aside class="min-h-0 overflow-y-auto border-r border-border bg-surface-subtle max-md:max-h-[180px] max-md:border-b max-md:border-r-0">
-        <nav class="sticky top-0 z-10 grid grid-cols-2 gap-1 border-b border-border bg-surface-subtle p-2" aria-label={t("memories.pageTitle")}>
-          <button type="button" class="min-h-9 rounded-sm text-xs {showArchived ? 'text-muted' : 'bg-surface font-semibold text-text'}" aria-pressed={!showArchived} onclick={() => requestView(false)}>{t("memories.active")}</button>
-          <button type="button" class="min-h-9 rounded-sm text-xs {showArchived ? 'bg-surface font-semibold text-text' : 'text-muted'}" aria-pressed={showArchived} onclick={() => requestView(true)}>{t("status.archived")}</button>
-        </nav>
-        {#each items as item (item.id)}
-          <button data-memory-id={item.id} class={selected?.id === item.id ? "grid w-full cursor-pointer gap-[5px] border-0 border-b border-border bg-surface px-4 py-3 text-left shadow-[inset_3px_0_var(--color-accent)]" : "grid w-full cursor-pointer gap-[5px] border-0 border-b border-border bg-transparent px-4 py-3 text-left"} onclick={() => select(item.id)}>
-            <strong>{item.title}</strong>
-            <span class="min-w-0 text-[11px] text-muted"><code class="break-all">{item.key}</code> · {kindLabel(item.kind)}</span>
+      <aside class="min-h-0 overflow-x-hidden overflow-y-auto border-r border-border bg-surface-subtle max-md:max-h-[220px] max-md:border-b max-md:border-r-0">
+        <div class="sticky top-0 z-10 border-b border-border bg-surface-subtle">
+          <nav class="grid grid-cols-2 gap-1 p-2" aria-label={t("memories.pageTitle")}>
+            <button type="button" class="min-h-9 cursor-pointer rounded-sm text-xs transition-colors {showArchived ? 'text-muted hover:bg-surface-hover hover:text-text' : 'bg-surface font-semibold text-text'}" aria-pressed={!showArchived} onclick={() => requestView(false)}>{t("memories.active")}</button>
+            <button type="button" class="min-h-9 cursor-pointer rounded-sm text-xs transition-colors {showArchived ? 'bg-surface font-semibold text-text' : 'text-muted hover:bg-surface-hover hover:text-text'}" aria-pressed={showArchived} onclick={() => requestView(true)}>{t("status.archived")}</button>
+          </nav>
+          <div class="grid gap-1.5 border-t border-border px-2 py-2">
+            <Input
+              controlSize="sm"
+              type="search"
+              bind:value={searchQuery}
+              placeholder={t("issues.sessionSearch")}
+              aria-label={t("issues.sessionSearch")}
+            />
+            <Select controlSize="sm" bind:value={kindFilter} aria-label={t("memories.kind")}>
+              <option value="">{t("runChanges.sourceAll")}</option>
+              <option value="fact">{t("memories.kindFact")}</option>
+              <option value="decision">{t("memories.kindDecision")}</option>
+              <option value="constraint">{t("memories.kindConstraint")}</option>
+              <option value="progress">{t("memories.kindProgress")}</option>
+            </Select>
+          </div>
+        </div>
+        {#each filteredItems as item (item.id)}
+          {@const isSelected = selected?.id === item.id}
+          <button
+            type="button"
+            data-memory-id={item.id}
+            aria-current={isSelected ? "page" : undefined}
+            class={isSelected
+              ? "grid w-full min-w-0 cursor-pointer gap-[5px] border-0 border-b border-border bg-surface px-4 py-3 text-left shadow-[inset_3px_0_var(--color-accent)] transition-colors"
+              : "grid w-full min-w-0 cursor-pointer gap-[5px] border-0 border-b border-border bg-transparent px-4 py-3 text-left transition-colors hover:bg-surface-hover"}
+            onclick={() => select(item.id)}
+          >
+            <strong class="min-w-0 truncate" title={item.title}>{item.title}</strong>
+            <span class="min-w-0 truncate text-[11px] text-muted">
+              {#if isAutoGeneratedKey(item.key)}
+                {kindLabel(item.kind)} · {formatTime(item.updated_at)}
+              {:else}
+                <code class="break-all">{item.key}</code> · {kindLabel(item.kind)}
+              {/if}
+            </span>
           </button>
         {/each}
-        {#if !items.length}<p class="px-4 py-4 text-xs text-muted">{t("memories.noMemories")}</p>{/if}
+        {#if !items.length}
+          <p class="px-4 py-4 text-xs text-muted">{t("memories.noMemories")}</p>
+        {:else if !filteredItems.length}
+          <p class="px-4 py-4 text-xs text-muted">{t("search.noResults")}</p>
+        {/if}
       </aside>
       <div class="min-h-0 overflow-y-auto p-5">
         {#if missingMemory}
@@ -382,10 +466,16 @@
           <div class="grid gap-4">
             {#if update.error || archive.error || restore.error}<ErrorNotice error={update.error ?? archive.error ?? restore.error} />{/if}
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-              <span class="min-w-0 [overflow-wrap:anywhere]">{t("memories.versionInfo", { key: selected.key, version: selected.version, source: sourceLabel(selected.source_type) })}</span>
+              <span class="min-w-0 [overflow-wrap:anywhere]" title={selected.key}>
+                {#if isAutoGeneratedKey(selected.key)}
+                  {kindLabel(selected.kind)} · v{selected.version} · {sourceLabel(selected.source_type)} · {formatTime(selected.updated_at)}
+                {:else}
+                  {t("memories.versionInfo", { key: selected.key, version: selected.version, source: sourceLabel(selected.source_type) })}
+                {/if}
+              </span>
               <div class="flex flex-wrap gap-2">
                 {#if dirty}<span class="inline-flex min-h-6 items-center rounded-sm bg-warning-subtle px-[9px] text-xs font-semibold tabular-nums text-warning">{t("common.unsavedChanges")}</span>{/if}
-                <Button type="button" onclick={() => (historyOpen = !historyOpen)}>
+                <Button type="button" aria-expanded={historyOpen} onclick={() => (historyOpen = !historyOpen)}>
                   <History size={14} />{t("memories.history")}
                 </Button>
                 {#if showArchived}
@@ -405,9 +495,26 @@
             {#if historyOpen}
               {#if versions.error}<ErrorNotice error={versions.error} />{/if}
               {#if versions.isLoading}<Loading block />{/if}
-              <div class="grid border-t border-border">
+              <div class="grid divide-y divide-border border-t border-border">
                 {#each versions.data?.items ?? [] as version (version.id)}
-                  <div class="flex justify-between py-2 text-[11px]"><strong>v{version.version} · {version.title}</strong><time>{formatTime(version.created_at)}</time></div>
+                  {@const expanded = expandedVersionId === version.id}
+                  <div class="py-1">
+                    <button
+                      type="button"
+                      class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-1.5 py-1.5 text-left text-[11px] transition-colors hover:bg-surface-hover"
+                      aria-expanded={expanded}
+                      onclick={() => (expandedVersionId = expanded ? null : version.id)}
+                    >
+                      <span class="flex min-w-0 items-center gap-1.5">
+                        {#if expanded}<ChevronDown size={12} class="shrink-0 text-muted" />{:else}<ChevronRight size={12} class="shrink-0 text-muted" />{/if}
+                        <strong class="min-w-0 truncate" title={`v${version.version} · ${version.title}`}>v{version.version} · {version.title}</strong>
+                      </span>
+                      <time class="shrink-0 text-muted">{formatTime(version.created_at)}</time>
+                    </button>
+                    {#if expanded}
+                      <pre class="mt-1.5 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-sm border border-border bg-surface-subtle p-2.5 text-xs leading-relaxed text-secondary">{version.content ?? t("common.empty")}</pre>
+                    {/if}
+                  </div>
                 {/each}
               </div>
             {/if}
@@ -421,25 +528,32 @@
 
   </div>
   {#if createOpen}
-    <Modal title={t("memories.createTitle")} onClose={closeCreate}>
+    <Modal title={t("memories.createTitle")} initialFocus="select" onClose={closeCreate}>
       {#if createMemory.error}<ErrorNotice error={createMemory.error} />{/if}
       <form class="grid gap-4" onsubmit={(event) => {
         event.preventDefault();
-        if (project && createKey && !createMemory.isPending) createMemory.mutate({ projectId: project.id, key: createKey, kind: modalKind,
-          content: modalContent, epoch: selectionEpoch });
+        if (project && createKey && modalContent.trim() && !createMemory.isPending) {
+          createMemory.mutate({
+            projectId: project.id,
+            key: createKey,
+            kind: modalKind,
+            content: modalContent,
+            epoch: selectionEpoch
+          });
+        }
       }}>
-          <Field label={t("memories.kind")}>
-            <Select bind:value={modalKind}>
-              <option value="fact">{t("memories.kindFact")}</option>
-              <option value="decision">{t("memories.kindDecision")}</option>
-              <option value="constraint">{t("memories.kindConstraint")}</option>
-              <option value="progress">{t("memories.kindProgress")}</option>
-            </Select>
-          </Field>
+        <Field label={t("memories.kind")}>
+          <Select bind:value={modalKind}>
+            <option value="fact">{t("memories.kindFact")}</option>
+            <option value="decision">{t("memories.kindDecision")}</option>
+            <option value="constraint">{t("memories.kindConstraint")}</option>
+            <option value="progress">{t("memories.kindProgress")}</option>
+          </Select>
+        </Field>
         <Field label={t("memories.content")}><Textarea rows={8} bind:value={modalContent} placeholder={t("memories.contentPlaceholder")} required></Textarea></Field>
         <div class="flex justify-end gap-2">
           <Button type="button" onclick={closeCreate}>{t("common.cancel")}</Button>
-          <Button type="submit" variant="primary" disabled={createMemory.isPending}>{t("memories.create")}</Button>
+          <Button type="submit" variant="primary" disabled={createMemory.isPending || !modalContent.trim()}>{t("memories.create")}</Button>
         </div>
       </form>
     </Modal>
@@ -476,12 +590,13 @@
 
   {#if switchTarget}
     <ConfirmDialog
-      title={t("memories.unsavedWarning")}
+      title={t("agents.unsaved")}
       description={t("memories.unsavedWarning")}
       confirmLabel={t("common.confirm")}
       danger={false}
       onConfirm={() => {
         if (switchTarget !== null) {
+          clearMutationErrors();
           unsavedChanges.allowChanges(() => setMemoryLink(switchTarget));
         }
         switchTarget = null;
@@ -490,7 +605,7 @@
     />
   {/if}
   {#if pendingView !== null}
-    <ConfirmDialog title={t("common.unsavedChanges")} description={t("common.unsavedChanges")} confirmLabel={t("common.confirm")} danger={false}
+    <ConfirmDialog title={t("agents.unsaved")} description={t("common.unsavedChanges")} confirmLabel={t("common.confirm")} danger={false}
       onConfirm={() => { if (pendingView !== null) changeView(pendingView); }} onCancel={() => (pendingView = null)} />
   {/if}
 </RequireProject>

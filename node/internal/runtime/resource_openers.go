@@ -201,9 +201,10 @@ func openResource(path, openerID string) (nodeprotocol.ResourceOpener, error) {
 		if err := command.Start(); err != nil {
 			return nodeprotocol.ResourceOpener{}, fmt.Errorf("start %s: %w", spec.Name, err)
 		}
-		if err := command.Process.Release(); err != nil {
-			return nodeprotocol.ResourceOpener{}, fmt.Errorf("release %s: %w", spec.Name, err)
-		}
+		// Reap the spawned child asynchronously to avoid leaving zombie processes on Unix.
+		go func() {
+			_ = command.Wait()
+		}()
 		return spec.ResourceOpener, nil
 	}
 	return nodeprotocol.ResourceOpener{}, errors.New("unsupported resource opener")

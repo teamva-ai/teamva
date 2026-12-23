@@ -45,9 +45,13 @@ func newRunMCPHost(ctx context.Context, broker *ToolBroker, readOnly bool) (*run
 	if err != nil {
 		return nil, err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	httpServer := &http.Server{
 		Handler:           requireBearer(token, handler),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	host := &runMCPHost{
 		listener: listener,

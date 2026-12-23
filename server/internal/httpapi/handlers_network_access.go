@@ -37,8 +37,12 @@ func MarkRemoteAccess(r *http.Request) *http.Request {
 }
 
 func IsRemoteAccess(r *http.Request) bool {
+	return isMarkedRemoteAccess(r) || !IsLoopbackRemote(r.RemoteAddr)
+}
+
+func isMarkedRemoteAccess(r *http.Request) bool {
 	marked, _ := r.Context().Value(remoteAccessKey{}).(bool)
-	return marked || !IsLoopbackRemote(r.RemoteAddr)
+	return marked
 }
 
 func (a *API) getNetworkAccess(c *gin.Context) {

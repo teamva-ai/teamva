@@ -1,26 +1,37 @@
 <script lang="ts">
-  import { Button, Checkbox, FileInput, Input, Textarea } from "../ui";
+  import { Button, Checkbox, FileInput, Input, Textarea, hasOpenModal } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
   import {
-    Activity, Ban, Bot, Check, CheckCircle2, CircleAlert, CircleHelp, Clock3,
+    Activity, ArrowDown, ArrowUp, Ban, Bot, Check, CheckCircle2, ChevronsDownUp, ChevronsUpDown,
+    CircleAlert, CircleHelp, Clock3, Copy,
     Eye, GitCompareArrows, LoaderCircle, Paperclip, Pause, Play, Send, Square,
     Target, Trash2, User, X, XCircle
   } from "lucide-svelte";
   import { onDestroy, onMount, tick } from "svelte";
   import AgentActivityRow from "../components/AgentActivityRow.svelte";
+  import ComposerQuickPicker from "../components/ComposerQuickPicker.svelte";
+  import ConfirmDialog from "../components/ConfirmDialog.svelte";
+  import ContextUsageRing from "../components/ContextUsageRing.svelte";
+  import RunRollbackButton from "../components/RunRollbackButton.svelte";
+  import {
+    applyTriggerReplacement, detectComposerTrigger, type ComposerTriggerMatch
+  } from "../lib/composerTriggers";
+  import { notifyIfUnfocused } from "../lib/notifications";
   import AgentRunChanges from "../components/AgentRunChanges.svelte";
   import ErrorNotice from "../components/ErrorNotice.svelte";
   import Loading from "../components/Loading.svelte";
   import RichText from "../components/RichText.svelte";
   import { api, idempotencyKey } from "../lib/api";
+  import { isRelayActive } from "../lib/relay";
   import {
-    imageAttachmentBlocks, maximumImageAttachmentCount, validateImageAttachmentFile
+    imageAttachmentBlocks, maximumImageAttachmentCount, maximumImageAttachmentsBytes, validateImageAttachmentFile
   } from "../lib/attachments";
   import { createFrameScheduler } from "../lib/frameScheduler";
   import {
     formatTime, isTerminal, statusLabel, visibleTextContent
   } from "../lib/helpers";
   import { t } from "../lib/i18n.svelte";
+  import { toastSuccess } from "../lib/toast.svelte";
   import { queryClient } from "../lib/query";
   import {
     beginComposerSubmission, canRetainDraftAttachments, completeComposerSubmission,
@@ -97,7 +108,7 @@
 
   let {
     issueId, projectId, expectedIssueVersion, instance, agentName, sessionLabel,
-    repositories, focusRunId = "", focusEntryAnchor = "", onClose, onInstanceChange
+    repositories, skillsUnsupported = false, focusRunId = "", focusEntryAnchor = "", onClose, onInstanceChange
   }: {
     issueId: string;
     projectId: string;
@@ -106,6 +117,7 @@
     agentName: string;
     sessionLabel: string;
     repositories: GitRepositorySummary[];
+    skillsUnsupported?: boolean;
     focusRunId?: string;
     focusEntryAnchor?: string;
     onClose: () => void;
@@ -128,6 +140,17 @@
     saveComposerDraft(draftKey, { text: prompt, attachments, goalArmed });
   }
   let attachmentError = $state("");
+  let readingAttachmentCount = $state(0);
+  let cancelGoalConfirmOpen = $state(false);
+  let reviseConfirmOpen = $state(false);
+  let activeUserTurnIndex = $state(-1);
+  const goalBudgetPresets = [500_000, 2_000_000, 5_000_000] as const;
+
+  function formatAttachmentBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
   let attachmentPreview = $state<PendingAttachment>();
   let attachmentInput = $state<HTMLInputElement>();
   let attachmentDropDepth = $state(0);
@@ -153,6 +176,11 @@
   const actionControllers = new Set<AbortController>();
   let timeline = $state<HTMLDivElement>();
   let stickToBottom = $state(true);
+  let timelineFilter = $state<"all" | "replies">("all");
+  let activityExpandAll = $state(false);
+  let activityExpandVersion = $state(0);
+  let copiedEntryId = $state("");
+  let copyEntryTimer: ReturnType<typeof setTimeout> | undefined;
   const timelineRenderStep = 250;
   const maximumRenderedTimelineEntries = 1_000;
   let timelineRenderLimit = $state(timelineRenderStep);
@@ -213,8 +241,17 @@
     attachmentError = "";
     attachmentPreview = undefined;
     attachmentDropDepth = 0;
+    cancelGoalConfirmOpen = false;
+    reviseConfirmOpen = false;
+    activeUserTurnIndex = -1;
     timelineRenderLimit = timelineRenderStep;
     appliedFocusKey = "";
+    planMode = false;
+    sheetQuickTrigger = null;
+    timelineFilter = "all";
+    activityExpandAll = false;
+    activityExpandVersion = 0;
+    wasBusy = false;
   });
 
   onDestroy(() => {
@@ -295,6 +332,7 @@
       totalBytes += file.size;
     }
     for (const file of accepted) {
+      readingAttachmentCount++;
       try {
         const dataURL = await readFileAsDataURL(file);
         const current = readComposerDraft(targetKey);
@@ -314,6 +352,8 @@
         saveComposerDraft(targetKey, { ...current, attachments: next });
       } catch {
         if (!destroyed && draftKey === targetKey) attachmentError = t("issues.attachmentReadFailed");
+      } finally {
+        readingAttachmentCount = Math.max(0, readingAttachmentCount - 1);
       }
     }
   }
@@ -364,10 +404,32 @@
     void addAttachmentFiles(files);
   }
 
+  function hasBlockingOverlay(ownPanel?: HTMLElement): boolean {
+    if (hasOpenModal()) return true;
+    const ownDialog = ownPanel?.closest('[role="dialog"][aria-modal="true"]');
+    for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+      if (dialog !== ownDialog && !ownDialog?.contains(dialog)) return true;
+    }
+    return false;
+  }
+
+  function isFocusableVisible(el: HTMLElement): boolean {
+    if (el.hidden || el.getAttribute("aria-hidden") === "true" || el.closest("[hidden], [inert]")) return false;
+    const style = getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden";
+  }
+
   onMount(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const handleDialogKey = (event: KeyboardEvent) => {
+      if (hasBlockingOverlay(sheetPanel)) return;
       if (event.key === "Escape") {
+        if (sheetQuickTrigger) {
+          sheetQuickTrigger = null;
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (attachmentPreview) {
           attachmentPreview = undefined;
           event.preventDefault();
@@ -380,10 +442,12 @@
         return;
       }
       if (event.key !== "Tab") return;
-      const focusables = sheetPanel?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      if (!focusables?.length) return;
+      const focusables = Array.from(
+        sheetPanel?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        ) ?? []
+      ).filter(isFocusableVisible);
+      if (!focusables.length) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (event.shiftKey && document.activeElement === first) {
@@ -395,30 +459,48 @@
       }
     };
     document.addEventListener("keydown", handleDialogKey, true);
-    void tick().then(() => closeButton?.focus());
+    void tick().then(() => closeButton?.focus({ preventScroll: true }));
     return () => {
       document.removeEventListener("keydown", handleDialogKey, true);
-      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+      if (previouslyFocused?.isConnected) previouslyFocused.focus({ preventScroll: true });
     };
   });
 
+  function safeLocalStorage(): Storage | null {
+    if (typeof window === "undefined") return null;
+    try {
+      const storage = window.localStorage;
+      if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") return null;
+      return storage;
+    } catch {
+      return null;
+    }
+  }
+
   function loadGoalTokenBudget(): number {
-    if (typeof window === "undefined") return 2_000_000;
-    const saved = Number(window.localStorage.getItem(goalBudgetStorageKey));
+    const storage = safeLocalStorage();
+    if (!storage) return 2_000_000;
+    const saved = Number(storage.getItem(goalBudgetStorageKey));
     return Number.isSafeInteger(saved) && saved >= 1_000 && saved <= 100_000_000
       ? saved
       : 2_000_000;
   }
 
   function loadGoalBudgetEnabled(): boolean {
-    if (typeof window === "undefined") return true;
-    return window.localStorage.getItem(goalBudgetEnabledStorageKey) !== "false";
+    const storage = safeLocalStorage();
+    if (!storage) return true;
+    return storage.getItem(goalBudgetEnabledStorageKey) !== "false";
   }
 
   $effect(() => {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(goalBudgetStorageKey, String(goalTokenBudget));
-    window.localStorage.setItem(goalBudgetEnabledStorageKey, String(goalBudgetEnabled));
+    const storage = safeLocalStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(goalBudgetStorageKey, String(goalTokenBudget));
+      storage.setItem(goalBudgetEnabledStorageKey, String(goalBudgetEnabled));
+    } catch {
+      // Ignore storage quota or restricted-context failures.
+    }
   });
 
   function availableSheetWidth(): number {
@@ -431,14 +513,19 @@
   }
 
   function loadSheetWidth(): number {
-    if (typeof window === "undefined") return defaultSheetWidth;
-    const saved = Number(window.localStorage.getItem(sheetWidthStorageKey));
+    const storage = safeLocalStorage();
+    if (!storage) return defaultSheetWidth;
+    const saved = Number(storage.getItem(sheetWidthStorageKey));
     return clampSheetWidth(Number.isFinite(saved) && saved > 0 ? saved : defaultSheetWidth);
   }
 
   function saveSheetWidth(value = sheetWidth) {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(sheetWidthStorageKey, String(value));
+    const storage = safeLocalStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(sheetWidthStorageKey, String(value));
+    } catch {
+      // Ignore storage quota or restricted-context failures.
     }
   }
 
@@ -499,7 +586,14 @@
     enabled: Boolean(runs.data),
     // Query already suspends interval fetching in the background. Reading the
     // non-reactive document.hidden here can disable polling after returning.
-    refetchInterval: 2_000,
+    refetchInterval: (query) => {
+      const cachedGoal = queryClient.getQueryData<CurrentIssueAgentGoal>(["instance-goal", instance.id])?.goal;
+      const hasActive =
+        (query.state.data?.items ?? runs.data?.items ?? []).some((item) => !isTerminal(item.status)) ||
+        Boolean(cachedGoal && ["active", "paused", "blocked", "budget_reached"].includes(cachedGoal.status));
+      if (isRelayActive()) return hasActive ? 6_000 : 25_000;
+      return hasActive ? 2_000 : 15_000;
+    },
     refetchOnWindowFocus: false
   }));
   const focusedRun = createQuery<Run>(() => ({
@@ -566,6 +660,7 @@
     if (observedActiveRunId && observedActiveRunId !== currentRunId) {
       void queryClient.invalidateQueries({ queryKey: runGitChangesQueryKey(observedActiveRunId) });
       void queryClient.invalidateQueries({ queryKey: ["instance-git-changes", instance.id] });
+      void queryClient.invalidateQueries({ queryKey: ["instance-approvals", instance.id] });
     }
     observedActiveRunId = currentRunId;
   });
@@ -577,7 +672,14 @@
   const currentGoal = createQuery<CurrentIssueAgentGoal>(() => ({
     queryKey: ["instance-goal", instance.id],
     queryFn: () => api<CurrentIssueAgentGoal>("/agent-instances/" + instance.id + "/goal"),
-    refetchInterval: 1_000
+    refetchInterval: (query) => {
+      const g = query.state.data?.goal;
+      const active =
+        Boolean(activeRun) ||
+        Boolean(g && ["active", "paused", "blocked", "budget_reached"].includes(g.status));
+      if (isRelayActive()) return active ? 5_000 : 30_000;
+      return active ? 1_500 : 15_000;
+    }
   }));
   const goal = $derived(currentGoal.data?.goal ?? null);
   const liveGoal = $derived(
@@ -649,10 +751,14 @@
     queryKey: ["instance-approvals", instance.id, runIDs],
     queryFn: ({ signal }) => api<Page<Approval>>("/approvals", { signal }),
     enabled: Boolean(runIDs),
-    refetchInterval: 1_000
+    staleTime: 10_000,
+    refetchInterval: () => (activeRun ? (isRelayActive() ? 5_000 : 1_500) : false)
   }));
   const instanceApprovals = $derived(
     (approvals.data?.items ?? []).filter((item) => runIDSet.has(item.run_id))
+  );
+  const pendingApprovals = $derived(
+    instanceApprovals.filter((item) => item.status === "pending")
   );
 
   $effect(() => {
@@ -936,10 +1042,10 @@
   function toolEventDetail(payload: Record<string, unknown>): string {
     const sections: string[] = [];
     const input = asRecord(payload.input);
-    if (input) sections.push("参数\n" + safeJSON(input));
+    if (input) sections.push(t("issues.toolArgs") + "\n" + safeJSON(input));
     const output = payload.output ?? payload.result ?? payload.error;
     if (output !== undefined && output !== null && output !== "") {
-      sections.push("返回\n" + safeJSON(output));
+      sections.push(t("issues.toolOutput") + "\n" + safeJSON(output));
     }
     if (typeof payload.exit_code === "number") sections.push(safeJSON({ exit_code: payload.exit_code }));
     return sections.join("\n\n");
@@ -1260,7 +1366,57 @@
     }
     return entries;
   });
-  const renderedTimelineEntries = $derived(timelineEntries.slice(-timelineRenderLimit));
+  const runById = $derived(new Map(runItems.map((item) => [item.id, item])));
+  const lastAssistantEntryIdByRun = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const entry of timelineEntries) {
+      if (entry.kind === "assistant" && entry.runId) {
+        map.set(entry.runId, entry.id);
+      }
+    }
+    return map;
+  });
+  const renderedTimelineEntries = $derived.by(() => {
+    const sliced = timelineEntries.slice(-timelineRenderLimit);
+    if (timelineFilter === "replies") {
+      return sliced.filter((entry) => entry.kind === "user" || entry.kind === "assistant" || entry.kind === "approval" || entry.kind === "error");
+    }
+    return sliced;
+  });
+  const hasExpandableActivity = $derived(
+    renderedTimelineEntries.some((entry) =>
+      entry.kind === "reasoning"
+        ? Boolean(entry.text.trim())
+        : (entry.kind === "tool" || entry.kind === "change" || entry.kind === "retry" || entry.kind === "error" || entry.kind === "compaction") && Boolean(entry.detail?.trim())
+    )
+  );
+  const activityForceExpanded = $derived(
+    activityExpandVersion > 0 ? { value: activityExpandAll, version: activityExpandVersion } : null
+  );
+  const lastTimelineTextLength = $derived(timelineEntries.at(-1)?.text.length ?? 0);
+
+  async function copyEntryText(entryId: string, text: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      copiedEntryId = entryId;
+      if (copyEntryTimer) clearTimeout(copyEntryTimer);
+      copyEntryTimer = setTimeout(() => {
+        if (copiedEntryId === entryId) copiedEntryId = "";
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission errors in restricted contexts.
+    }
+  }
+
+  function approvalBannerCommand(item: Approval): string {
+    return firstActionValue(item.normalized_action) || item.action_kind || t("issues.sessionApproval");
+  }
+
+  function approvalBannerCwd(item: Approval): string {
+    const cwd = stringValue(asRecord(item.normalized_action)?.cwd).trim();
+    return cwd && cwd !== approvalBannerCommand(item).trim() ? cwd : "";
+  }
   const hiddenTimelineEntryCount = $derived(Math.max(0, timelineEntries.length - renderedTimelineEntries.length));
   const canRenderOlderTimelineEntries = $derived(
     hiddenTimelineEntryCount > 0 && timelineRenderLimit < maximumRenderedTimelineEntries
@@ -1284,6 +1440,8 @@
     activeRunId?: string;
     expectedIssueVersion: number;
     goalTokenBudget?: number;
+    planMode?: boolean;
+    overrideText?: string;
     key: string;
   }
 
@@ -1293,38 +1451,129 @@
     saveDraft();
     const snapshot = readComposerDraft(draftKey);
     if (!beginComposerSubmission(draftKey)) return;
+    const isPlan = !activeRun && !goalArmed && planMode;
     send.mutate({
       draftKey, snapshot, issueId, instanceId: instance.id, activeRunId: activeRun?.id,
       expectedIssueVersion,
       goalTokenBudget: goalArmed && goalBudgetEnabled ? goalTokenBudget : undefined,
+      planMode: isPlan || undefined,
       key: idempotencyKey(activeRun ? "side-sheet-steer" : "side-sheet")
+    });
+  }
+
+  function prefillPlanExecution() {
+    if (busy || liveGoal || draftSubmitting || send.isPending) return;
+    planMode = false;
+    goalArmed = false;
+    const prefill = t("composerTools.refinePlanPrefill");
+    prompt = prompt.trim() ? `${prefill}${prompt}` : prefill;
+    saveDraft();
+    void tick().then(() => {
+      if (!sheetTextarea) return;
+      sheetTextarea.focus();
+      const end = prompt.length;
+      sheetTextarea.setSelectionRange(end, end);
+    });
+  }
+
+  function executePlanNow() {
+    if (busy || liveGoal || draftSubmitting || send.isPending) return;
+    const snapshot = readComposerDraft(draftKey);
+    if (!beginComposerSubmission(draftKey)) return;
+    send.mutate({
+      draftKey,
+      snapshot,
+      issueId,
+      instanceId: instance.id,
+      expectedIssueVersion,
+      overrideText: t("composerTools.executePlanPrompt"),
+      key: idempotencyKey("side-sheet-exec-plan")
     });
   }
 
   // Sending is not aborted when a sheet closes: its late response settles only
   // the captured draft, so reopening cannot resend a still-pending submission.
+  let planMode = $state(false);
+  let sheetQuickTrigger = $state<ComposerTriggerMatch | null>(null);
+  let sheetQuickPicker = $state<{ handleKeyDown: (event: KeyboardEvent) => boolean } | null>(null);
+  let sheetTextarea = $state<HTMLTextAreaElement | undefined>(undefined);
+  let wasBusy = false;
+
+  $effect(() => {
+    if (wasBusy && !busy) {
+      notifyIfUnfocused(
+        t("notifications.runFinishedTitle"),
+        t("notifications.runFinishedBody", { agent: agentName }),
+        { tag: `run-done:${instance.id}` }
+      );
+    }
+    wasBusy = busy;
+  });
+
+  function insertSheetSigil(sigil: "#" | "/") {
+    if (!sheetTextarea) return;
+    const pos = sheetTextarea.selectionStart ?? prompt.length;
+    const before = prompt.slice(0, pos);
+    const after = prompt.slice(pos);
+    const prefixSpace = before.length > 0 && !/\s$/.test(before) ? " " : "";
+    const next = before + prefixSpace + sigil + after;
+    const nextCaret = before.length + prefixSpace.length + 1;
+    prompt = next;
+    sheetQuickTrigger = detectComposerTrigger(prompt, nextCaret);
+    saveDraft();
+    requestAnimationFrame(() => {
+      sheetTextarea?.focus();
+      sheetTextarea?.setSelectionRange(nextCaret, nextCaret);
+    });
+  }
+
+  function applySheetQuickSelection(replacement: string) {
+    if (!sheetQuickTrigger) return;
+    const res = applyTriggerReplacement(prompt, sheetQuickTrigger, replacement);
+    prompt = res.text;
+    sheetQuickTrigger = null;
+    saveDraft();
+    requestAnimationFrame(() => {
+      sheetTextarea?.focus();
+      sheetTextarea?.setSelectionRange(res.caret, res.caret);
+    });
+  }
+
   const send = createMutation<Run, Error, SendInput>(() => ({
     mutationFn: (input) => input.activeRunId
       ? api<Run>("/runs/" + input.activeRunId + "/steer", {
-          body: { input: input.snapshot.text.trim(), attachments: imageAttachmentBlocks(input.snapshot.attachments) },
+          body: { input: (input.overrideText ?? input.snapshot.text).trim(), attachments: imageAttachmentBlocks(input.snapshot.attachments) },
           headers: { "Idempotency-Key": input.key }
         })
       : (() => {
         return api<Run>("/issues/" + input.issueId + "/runs", {
           body: issueRunRequestBody({
             instanceId: input.instanceId,
-            input: input.snapshot.text.trim(),
-            attachments: imageAttachmentBlocks(input.snapshot.attachments),
+            input: (input.overrideText ?? input.snapshot.text).trim(),
+            attachments: input.overrideText ? [] : imageAttachmentBlocks(input.snapshot.attachments),
             expectedIssueVersion: input.expectedIssueVersion,
-            goal: input.snapshot.goalArmed || undefined,
-            goalTokenBudget: input.goalTokenBudget
+            goal: input.overrideText ? undefined : (input.snapshot.goalArmed || undefined),
+            goalTokenBudget: input.overrideText ? undefined : input.goalTokenBudget,
+            planMode: input.overrideText ? undefined : (input.planMode || undefined)
           }),
           headers: { "Idempotency-Key": input.key }
         });
       })(),
     onSuccess: (item, input) => {
       const targetInstanceId = item.issue_agent_instance_id || input.instanceId;
-      completeComposerSubmission(input.draftKey, input.snapshot);
+      if (input.overrideText) {
+        const current = readComposerDraft(input.draftKey);
+        if (current.goalArmed) saveComposerDraft(input.draftKey, { ...current, goalArmed: false });
+        if (!destroyed && draftKey === input.draftKey) {
+          planMode = false;
+          goalArmed = false;
+        }
+      } else {
+        completeComposerSubmission(input.draftKey, input.snapshot);
+      }
+      if (input.planMode) {
+        planMode = false;
+      }
       upsertRun(item, input.instanceId);
       if (!destroyed && draftKey === input.draftKey) {
         attachmentError = "";
@@ -1352,6 +1601,8 @@
         signal
       })),
     onSuccess: (item, input) => {
+      reviseConfirmOpen = false;
+      toastSuccess(t("issues.revising"));
       const targetInstanceId = item.issue_agent_instance_id || input.instanceId;
       upsertRun(item, input.instanceId);
       if (!destroyed && instance.id === input.instanceId) {
@@ -1385,6 +1636,7 @@
       body: { expected_version: item.version }
     }),
     onSuccess: (item, variables) => {
+      if (variables.action === "cancel") cancelGoalConfirmOpen = false;
       queryClient.setQueryData<CurrentIssueAgentGoal>(
         ["instance-goal", variables.instanceId],
         variables.action === "cancel" ? { goal: null } : { goal: item }
@@ -1429,6 +1681,41 @@
   );
   const canRevise = $derived(!busy && !liveGoal && !revise.isPending);
   const canStop = $derived(Boolean(activeRun) && !stop.isPending);
+  const totalAttachmentBytes = $derived(attachments.reduce((sum, item) => sum + item.size, 0));
+  const userTurnEntries = $derived(renderedTimelineEntries.filter((entry) => entry.kind === "user"));
+  const attachButtonTitle = $derived(
+    goalArmed || Boolean(liveGoal)
+      ? t("issues.attachmentsUnavailableForGoal")
+      : attachments.length >= maximumImageAttachmentCount
+        ? t("issues.attachmentsTooMany", { count: maximumImageAttachmentCount })
+        : t("issues.addImages")
+  );
+  const goalButtonTitle = $derived(
+    attachments.length > 0
+      ? t("issues.attachmentsUnavailableForGoal")
+      : liveGoal
+        ? t("issues.goalStatus")
+        : busy
+          ? t("issues.agentWorking")
+          : goalArmed
+            ? t("issues.goalDisarm")
+            : t("issues.goalArm")
+  );
+
+  function jumpToUserTurn(delta: -1 | 1) {
+    const count = userTurnEntries.length;
+    if (count === 0) return;
+    const base = activeUserTurnIndex < 0 || activeUserTurnIndex >= count
+      ? (delta < 0 ? count - 1 : 0)
+      : Math.max(0, Math.min(count - 1, activeUserTurnIndex + delta));
+    activeUserTurnIndex = base;
+    stickToBottom = false;
+    const nodes = timeline?.querySelectorAll<HTMLElement>("[data-user-turn]");
+    const target = nodes?.[base];
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
   const queryError = $derived(
     runs.error ?? recentRuns.error ?? focusedRun.error ?? events.error ?? approvals.error ?? runHistoryError ?? eventHistoryError ??
     currentGoal.error
@@ -1491,12 +1778,20 @@
     stickToBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 72;
   }
 
+  function jumpToBottom() {
+    stickToBottom = true;
+    if (!timeline) return;
+    if (typeof timeline.scrollTo === "function") timeline.scrollTo({ top: timeline.scrollHeight, behavior: "smooth" });
+    else timeline.scrollTop = timeline.scrollHeight;
+  }
+
   $effect(() => {
     void timelineEntries.length;
+    void lastTimelineTextLength;
     void busy;
     if (activeTab === "activity" && timeline && stickToBottom) {
       void tick().then(() => {
-        if (!timeline) return;
+        if (!timeline || !stickToBottom) return;
         if (typeof timeline.scrollTo === "function") timeline.scrollTo({ top: timeline.scrollHeight });
         else timeline.scrollTop = timeline.scrollHeight;
       });
@@ -1544,7 +1839,13 @@
           </p>
         </div>
       </div>
-      <div class="flex items-center gap-1">
+      <div class="flex items-center gap-1.5">
+        <ContextUsageRing
+          events={events.data?.items ?? []}
+          model={activeRun?.model ?? runItems[0]?.model ?? ""}
+          focusRunId={activeRun?.id ?? runItems[0]?.id ?? ""}
+          compact
+        />
         {#if busy}
           <Button
             variant="danger" controlSize="sm"
@@ -1590,8 +1891,106 @@
       ><GitCompareArrows size={13} />{t("issues.changesTab")}</button>
     </div>
 
+    {#if pendingApprovals.length}
+      <div class="shrink-0 space-y-2 border-b border-warning/35 bg-warning-subtle px-4 py-2.5" data-testid="sheet-pending-approvals" role="region" aria-label={t("issues.pendingActions")}>
+        {#each pendingApprovals as item (item.id)}
+          {@const cwd = approvalBannerCwd(item)}
+          <div class="flex min-w-0 items-start gap-2.5">
+            <CircleAlert size={15} class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5 text-2xs">
+                <strong class="font-semibold text-text">{t("issues.sessionApproval")}</strong>
+                <span class="rounded border border-warning/35 bg-surface/70 px-1.5 py-0.5 font-mono text-[10px] text-warning">{item.action_kind}</span>
+              </div>
+              <code class="mt-1 block max-h-20 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-text">{approvalBannerCommand(item)}</code>
+              {#if cwd}
+                <span class="mt-0.5 block truncate font-mono text-[10px] text-muted" title={cwd}>{cwd}</span>
+              {/if}
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <Button
+                controlSize="sm"
+                type="button"
+                disabled={decideApproval.isPending}
+                onclick={() => decideApproval.mutate({ item, decision: "denied", instanceId: instance.id, issueId })}
+              >
+                <X size={12} />{t("issues.denyAction")}
+              </Button>
+              <Button
+                variant="primary"
+                controlSize="sm"
+                type="button"
+                disabled={decideApproval.isPending}
+                onclick={() => decideApproval.mutate({ item, decision: "approved", instanceId: instance.id, issueId })}
+              >
+                <Check size={12} />{t("issues.allowAction")}
+              </Button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     {#if queryError}<div class="shrink-0 px-4 pt-3"><ErrorNotice error={queryError} onRetry={retryQueries} /></div>{/if}
     {#if activeTab === "activity"}
+    <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {#if timelineEntries.length}
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-surface-subtle/50 px-4 py-1.5 text-2xs">
+          <div class="inline-flex items-center rounded border border-border bg-surface p-0.5" role="group" aria-label={t("issues.sessionTimeline")}>
+            <button
+              type="button"
+              aria-pressed={timelineFilter === "all"}
+              class="cursor-pointer rounded-xs border-0 px-2 py-0.5 text-[11px] font-medium transition-colors {timelineFilter === 'all' ? 'bg-accent-subtle text-accent' : 'bg-transparent text-muted hover:text-text'}"
+              onclick={() => (timelineFilter = "all")}
+            >{t("runChanges.sourceAll")}</button>
+            <button
+              type="button"
+              aria-pressed={timelineFilter === "replies"}
+              class="cursor-pointer rounded-xs border-0 px-2 py-0.5 text-[11px] font-medium transition-colors {timelineFilter === 'replies' ? 'bg-accent-subtle text-accent' : 'bg-transparent text-muted hover:text-text'}"
+              onclick={() => (timelineFilter = "replies")}
+            >{t("contextUsage.reply")}</button>
+          </div>
+          <div class="flex items-center gap-2">
+            {#if userTurnEntries.length > 0}
+              <div class="inline-flex items-center gap-0.5 rounded border border-border bg-surface px-1 py-0.5 text-[11px] text-secondary">
+                <button
+                  type="button"
+                  class="inline-grid size-5 cursor-pointer place-items-center rounded-xs border-0 bg-transparent text-muted hover:bg-surface-hover hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                  title={t("work.previous")}
+                  aria-label={t("work.previous")}
+                  disabled={activeUserTurnIndex === 0}
+                  onclick={() => jumpToUserTurn(-1)}
+                ><ArrowUp size={11} /></button>
+                <span class="px-1 font-mono text-[10px] tabular-nums text-muted">
+                  {activeUserTurnIndex >= 0 && activeUserTurnIndex < userTurnEntries.length ? activeUserTurnIndex + 1 : userTurnEntries.length}/{userTurnEntries.length}
+                </span>
+                <button
+                  type="button"
+                  class="inline-grid size-5 cursor-pointer place-items-center rounded-xs border-0 bg-transparent text-muted hover:bg-surface-hover hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                  title={t("work.next")}
+                  aria-label={t("work.next")}
+                  disabled={activeUserTurnIndex >= userTurnEntries.length - 1 && activeUserTurnIndex !== -1}
+                  onclick={() => jumpToUserTurn(1)}
+                ><ArrowDown size={11} /></button>
+              </div>
+            {/if}
+            {#if timelineFilter === "all" && hasExpandableActivity}
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-secondary transition hover:border-accent hover:text-text"
+                aria-pressed={activityExpandAll}
+                onclick={() => {
+                  activityExpandAll = !activityExpandAll;
+                  activityExpandVersion++;
+                }}
+              >
+                {#if activityExpandAll}<ChevronsDownUp size={12} />{:else}<ChevronsUpDown size={12} />{/if}
+                <span>{t("work.detail")}</span>
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
     <div id={`activity-panel-${instance.id}`} role="tabpanel" aria-labelledby={`activity-tab-${instance.id}`} class="session-sheet-timeline min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none px-4 py-3" bind:this={timeline} onscroll={updateScrollLock}>
       {#if hasOlderRuns}
         <Button type="button" controlSize="sm" class="mx-auto mb-3 flex" disabled={loadingOlderRuns} onclick={loadOlderRuns}>
@@ -1625,7 +2024,7 @@
         <ol class="grid min-w-0 max-w-full gap-2 overflow-x-hidden" aria-label={t("issues.sessionTimeline")}>
           {#each renderedTimelineEntries as entry (entry.id)}
             {#if entry.kind === "user"}
-              <li class="session-timeline-entry flex min-w-0 max-w-full justify-end pl-16" data-run-id={entry.runId} data-entry-anchor={entry.id.endsWith("\u0000input") ? "input" : entry.id.includes("\u0000steer:") ? entry.id.split("\u0000").at(-1) : undefined}>
+              <li class="session-timeline-entry flex min-w-0 max-w-full justify-end pl-16" data-user-turn="true" data-run-id={entry.runId} data-entry-anchor={entry.id.endsWith("\u0000input") ? "input" : entry.id.includes("\u0000steer:") ? entry.id.split("\u0000").at(-1) : undefined}>
                 <article class="min-w-0 max-w-[88%] overflow-hidden rounded-lg bg-surface-subtle px-3 py-2">
                   <div class="mb-1 flex items-center justify-end gap-2 text-2xs text-muted">
                     <span class="flex items-center gap-1"><User size={11} />{entry.label}</span>
@@ -1645,14 +2044,53 @@
                 </article>
               </li>
             {:else if entry.kind === "assistant"}
+              {@const entryRun = entry.runId ? runById.get(entry.runId) : undefined}
               <li class="session-timeline-entry grid min-w-0 max-w-full grid-cols-[22px_minmax(0,1fr)] items-start gap-2 overflow-hidden pr-4" data-run-id={entry.runId} data-entry-anchor={entry.id.split("\u0000").at(-1)}>
                 <span class="mt-0.5 grid size-[22px] place-items-center rounded-full bg-accent-subtle text-accent"><Bot size={12} /></span>
                 <article class="min-w-0 pt-0.5">
                   <div class="mb-1 flex items-center gap-2 text-2xs text-muted">
                     <strong class="font-medium text-secondary">{entry.label}</strong>
+                    {#if entryRun?.read_only}
+                      <span class="rounded border border-accent/35 bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">{t("composerTools.planBadge")}</span>
+                    {/if}
                     <time>{formatTime(entry.occurredAt)}</time>
+                    <span class="ml-auto inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        class="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] text-secondary transition hover:border-accent hover:text-text"
+                        aria-label={copiedEntryId === entry.id ? t("fileBrowser.copied") : t("fileBrowser.copy")}
+                        title={copiedEntryId === entry.id ? t("fileBrowser.copied") : t("fileBrowser.copy")}
+                        onclick={() => void copyEntryText(entry.id, entry.text)}
+                      >
+                        {#if copiedEntryId === entry.id}<Check size={11} class="text-success" />{t("fileBrowser.copied")}{:else}<Copy size={11} />{t("fileBrowser.copy")}{/if}
+                      </button>
+                      {#if entry.runId && repositories.length > 0 && !entryRun?.read_only}
+                        <RunRollbackButton runId={entry.runId} runTimestamp={entry.occurredAt} runSummary={entry.text} disabled={busy} />
+                      {/if}
+                    </span>
                   </div>
                   <RichText text={entry.text} />
+                  {#if entry.runId && entryRun?.read_only && entryRun.status === "succeeded" && lastAssistantEntryIdByRun.get(entry.runId) === entry.id && !busy && !liveGoal}
+                    <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                      <Button
+                        controlSize="sm"
+                        variant="primary"
+                        type="button"
+                        disabled={send.isPending || draftSubmitting}
+                        onclick={executePlanNow}
+                      >
+                        <Play size={12} />{t("composerTools.executePlanAction")}
+                      </Button>
+                      <Button
+                        controlSize="sm"
+                        type="button"
+                        disabled={send.isPending || draftSubmitting}
+                        onclick={prefillPlanExecution}
+                      >
+                        {t("composerTools.refinePlanAction")}
+                      </Button>
+                    </div>
+                  {/if}
                 </article>
               </li>
             {:else if entry.kind === "approval"}
@@ -1704,6 +2142,7 @@
                   occurredAt={entry.occurredAt}
                   status={entry.status}
                   durationMs={entry.durationMs}
+                  forceExpanded={activityForceExpanded}
                   actionLabel={entry.kind === "change" ? t("issues.viewInChanges") : undefined}
                   onAction={entry.kind === "change" ? () => openChangesForRun(entry.runId) : undefined}
                 />
@@ -1728,9 +2167,20 @@
         <p class="text-xs leading-relaxed text-muted">{t("issues.sessionHint")}</p>
       {/if}
     </div>
+      {#if !stickToBottom}
+        <Button
+          type="button"
+          controlSize="sm"
+          class="absolute bottom-3 right-4 z-20 rounded-full shadow-raised"
+          onclick={jumpToBottom}
+        >
+          <ArrowDown size={13} />{t("work.jumpToLatest")}
+        </Button>
+      {/if}
+    </div>
 
     <form
-      class="relative min-w-0 overflow-hidden border-t border-border bg-surface px-4 py-3"
+      class="relative min-w-0 border-t border-border bg-surface px-4 py-3"
       ondragenter={attachmentDragEnter}
       ondragover={attachmentDragOver}
       ondragleave={attachmentDragLeave}
@@ -1757,49 +2207,102 @@
           target.value = "";
         }}
       />
-      {#if attachments.length}
-        <div class="mb-2 flex min-w-0 flex-wrap gap-2" aria-label={t("issues.pendingAttachments")}>
-          {#each attachments as attachment (attachment.id)}
-            <article class="group relative h-20 w-20 overflow-hidden rounded-md border border-border bg-surface-subtle">
-              <button
-                type="button"
-                class="block size-full cursor-zoom-in border-0 bg-transparent p-0"
-                aria-label={t("issues.previewImage", { name: attachment.filename })}
-                title={attachment.filename}
-                onclick={() => (attachmentPreview = attachment)}
-              >
-                <img class="size-full object-cover" src={attachment.dataURL} alt={attachment.filename} />
-              </button>
-              <button
-                type="button"
-                class="absolute right-1 top-1 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-ink/85 text-canvas opacity-90 shadow-sm hover:bg-danger"
-                aria-label={t("issues.removeImage", { name: attachment.filename })}
-                onclick={() => removeAttachment(attachment.id)}
-              ><Trash2 size={12} /></button>
-            </article>
-          {/each}
+      {#if attachments.length || readingAttachmentCount > 0}
+        <div class="mb-2 grid gap-1.5">
+          {#if attachments.length}
+            <div class="flex min-w-0 flex-wrap gap-2" aria-label={t("issues.pendingAttachments")}>
+              {#each attachments as attachment (attachment.id)}
+                <article class="group relative h-20 w-20 overflow-hidden rounded-md border border-border bg-surface-subtle">
+                  <button
+                    type="button"
+                    class="block size-full cursor-zoom-in border-0 bg-transparent p-0"
+                    aria-label={t("issues.previewImage", { name: attachment.filename })}
+                    title={`${attachment.filename} (${formatAttachmentBytes(attachment.size)})`}
+                    onclick={() => (attachmentPreview = attachment)}
+                  >
+                    <img class="size-full object-cover" src={attachment.dataURL} alt={attachment.filename} />
+                  </button>
+                  <span class="pointer-events-none absolute bottom-1 left-1 rounded bg-black/75 px-1 py-0.5 font-mono text-[9px] leading-none text-white">
+                    {formatAttachmentBytes(attachment.size)}
+                  </span>
+                  <button
+                    type="button"
+                    class="absolute right-1 top-1 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-black/80 text-white opacity-90 shadow-sm hover:bg-danger hover:text-white"
+                    aria-label={t("issues.removeImage", { name: attachment.filename })}
+                    onclick={() => removeAttachment(attachment.id)}
+                  ><Trash2 size={12} /></button>
+                </article>
+              {/each}
+            </div>
+          {/if}
+          <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+            {#if readingAttachmentCount > 0}
+              <span class="inline-flex items-center gap-1" role="status">
+                <LoaderCircle size={12} class="animate-spin" />
+                <span>{t("common.loading")}</span>
+              </span>
+            {/if}
+            {#if attachments.length}
+              <span class="font-mono tabular-nums">
+                {formatAttachmentBytes(totalAttachmentBytes)} / {formatAttachmentBytes(maximumImageAttachmentsBytes)}
+              </span>
+            {/if}
+          </div>
         </div>
       {/if}
-      {#if attachmentError}<p class="mb-2 text-2xs leading-relaxed text-danger" role="alert">{attachmentError}</p>{/if}
-      <Textarea
-        class="min-h-[64px] resize-none"
-        value={prompt}
-        oninput={(event) => {
-          prompt = event.currentTarget.value;
-          saveDraft();
-        }}
-        aria-label={t("issues.sessionInput")}
-        placeholder={busy ? t("issues.busyPlaceholder") : t("issues.sessionPlaceholder")}
-        rows={2}
-        onpaste={attachmentPaste}
-        onkeydown={(event: KeyboardEvent) => {
-          if (event.isComposing) return;
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-            submitMessage();
-            event.preventDefault();
-          }
-        }}
-      ></Textarea>
+      {#if attachmentError}
+        <div class="mb-2 flex items-start justify-between gap-2 rounded-sm border border-danger/35 bg-danger-subtle px-2.5 py-1.5 text-2xs leading-relaxed text-danger" role="alert">
+          <span class="min-w-0 flex-1">{attachmentError}</span>
+          <button
+            type="button"
+            class="inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-xs border-0 bg-transparent text-danger hover:bg-danger/15"
+            aria-label={t("common.close")}
+            onclick={() => (attachmentError = "")}
+          ><X size={12} /></button>
+        </div>
+      {/if}
+      <div class="relative">
+        <ComposerQuickPicker
+          bind:this={sheetQuickPicker}
+          {projectId}
+          {issueId}
+          agentRevisionId={instance.agent_revision_id}
+          {skillsUnsupported}
+          trigger={sheetQuickTrigger}
+          onSelect={applySheetQuickSelection}
+          onClose={() => (sheetQuickTrigger = null)}
+        />
+        <Textarea
+          bind:ref={sheetTextarea}
+          class="min-h-[64px] resize-none"
+          value={prompt}
+          oninput={(event) => {
+            prompt = event.currentTarget.value;
+            sheetQuickTrigger = detectComposerTrigger(prompt, event.currentTarget.selectionStart ?? prompt.length);
+            saveDraft();
+          }}
+          onclick={(event) => {
+            sheetQuickTrigger = detectComposerTrigger(prompt, event.currentTarget.selectionStart ?? prompt.length);
+          }}
+          onkeyup={(event) => {
+            if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+              sheetQuickTrigger = detectComposerTrigger(prompt, event.currentTarget.selectionStart ?? prompt.length);
+            }
+          }}
+          aria-label={t("issues.sessionInput")}
+          placeholder={busy ? t("issues.busyPlaceholder") : t("issues.sessionPlaceholder")}
+          rows={2}
+          onpaste={attachmentPaste}
+          onkeydown={(event: KeyboardEvent) => {
+            if (event.isComposing) return;
+            if (sheetQuickTrigger && sheetQuickPicker?.handleKeyDown(event)) return;
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              submitMessage();
+              event.preventDefault();
+            }
+          }}
+        ></Textarea>
+      </div>
       {#if goal}
         <div
           class="mt-2 flex min-w-0 items-center gap-2 rounded-sm border border-border bg-surface-subtle px-2.5 py-2"
@@ -1849,7 +2352,10 @@
                 title={t("issues.goalCancel")}
                 aria-label={t("issues.goalCancel")}
                 disabled={changeGoal.isPending}
-                onclick={() => changeGoal.mutate({ action: "cancel", goal: liveGoal, instanceId: instance.id, issueId })}
+                onclick={() => {
+                  changeGoal.reset();
+                  cancelGoalConfirmOpen = true;
+                }}
               ><Ban size={13} /></button>
             </div>
           {/if}
@@ -1864,27 +2370,44 @@
             <span>{t("issues.goalTokenBudget")}</span>
           </label>
           {#if goalBudgetEnabled}
-            <Input controlSize="sm"
-              class="w-28 px-2 py-1 text-right text-xs tabular-nums"
-              type="number"
-              min="1000"
-              max="100000000"
-              step="1"
-              bind:value={goalTokenBudget}
-              aria-label={t("issues.goalTokenBudget")}
-              onchange={() => {
-                goalTokenBudget = Math.max(1_000, Math.min(100_000_000, Math.round(goalTokenBudget || 2_000_000)));
-              }}
-            />
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Input controlSize="sm"
+                class="w-28 px-2 py-1 text-right text-xs tabular-nums"
+                type="number"
+                min="1000"
+                max="100000000"
+                step="1"
+                bind:value={goalTokenBudget}
+                aria-label={t("issues.goalTokenBudget")}
+                onchange={() => {
+                  goalTokenBudget = Math.max(1_000, Math.min(100_000_000, Math.round(goalTokenBudget || 2_000_000)));
+                }}
+              />
+              <span class="font-mono text-[11px] font-medium text-accent tabular-nums">
+                {formatGoalTokens(goalTokenBudget || 0)}
+              </span>
+              <div class="inline-flex items-center gap-1">
+                {#each goalBudgetPresets as preset (preset)}
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10px] transition {goalTokenBudget === preset ? 'border-accent bg-accent text-white' : 'border-border bg-surface text-secondary hover:border-accent hover:text-text'}"
+                    onclick={() => {
+                      goalTokenBudget = preset;
+                      saveDraft();
+                    }}
+                  >{formatGoalTokens(preset)}</button>
+                {/each}
+              </div>
+            </div>
           {/if}
         </div>
       {/if}
 
       <div class="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
           <Button controlSize="sm"
             type="button"
-            title={t("issues.addImages")}
+            title={attachButtonTitle}
             aria-label={t("issues.addImages")}
             disabled={goalArmed || Boolean(liveGoal) || attachments.length >= maximumImageAttachmentCount}
             onclick={() => attachmentInput?.click()}
@@ -1892,20 +2415,63 @@
             <Paperclip size={13} />
             {attachments.length ? `${attachments.length}/${maximumImageAttachmentCount}` : t("issues.attach")}
           </Button>
+          <div class="inline-flex min-h-8 items-center rounded-sm border border-border bg-surface-subtle p-0.5" role="group">
+            <button
+              type="button"
+              aria-pressed={!goalArmed && !planMode}
+              title={t("composerTools.modeExecuteHint")}
+              disabled={busy || Boolean(liveGoal)}
+              class="inline-flex h-6.5 cursor-pointer items-center rounded-[5px] border-0 px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 {!goalArmed && !planMode ? 'bg-surface text-text shadow-xs' : 'bg-transparent text-secondary hover:text-text'}"
+              onclick={() => {
+                goalArmed = false;
+                planMode = false;
+                saveDraft();
+              }}
+            >
+              {t("composerTools.modeExecute")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={planMode && !goalArmed}
+              title={t("composerTools.planModeHint")}
+              disabled={busy || Boolean(liveGoal)}
+              class="inline-flex h-6.5 cursor-pointer items-center rounded-[5px] border-0 px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 {planMode && !goalArmed ? 'bg-accent-subtle text-accent shadow-xs' : 'bg-transparent text-secondary hover:text-text'}"
+              onclick={() => {
+                goalArmed = false;
+                planMode = !planMode;
+                saveDraft();
+              }}
+            >
+              {t("composerTools.planMode")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={goalArmed}
+              title={goalButtonTitle}
+              disabled={busy || Boolean(liveGoal) || currentGoal.isPending || draftSubmitting || Boolean(attachments.length)}
+              class="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-[5px] border-0 px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 {goalArmed ? 'bg-accent-subtle text-accent shadow-xs' : 'bg-transparent text-secondary hover:text-text'}"
+              onclick={() => {
+                planMode = false;
+                goalArmed = !goalArmed;
+                saveDraft();
+              }}
+            >
+              <Target size={12} />
+              {goalArmed ? t("issues.goalArmedShort") : t("issues.goal")}
+            </button>
+          </div>
           <button
-            class="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-sm border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 {goalArmed ? 'border-accent/40 bg-accent-subtle text-accent' : 'border-border bg-surface text-secondary hover:bg-surface-hover hover:text-text'}"
             type="button"
-            aria-pressed={goalArmed}
-            title={goalArmed ? t("issues.goalDisarm") : t("issues.goalArm")}
-            disabled={busy || Boolean(liveGoal) || currentGoal.isPending || draftSubmitting || Boolean(attachments.length)}
-            onclick={() => {
-              goalArmed = !goalArmed;
-              saveDraft();
-            }}
-          >
-            <Target size={13} />
-            {goalArmed ? t("issues.goalArmedShort") : t("issues.goal")}
-          </button>
+            class="cursor-pointer rounded border border-border bg-surface-subtle px-1.5 py-1 font-mono text-[10px] text-secondary hover:border-accent hover:text-text"
+            title={t("composerTools.filePickerTitle")}
+            onclick={() => insertSheetSigil("#")}
+          ># {t("composerTools.chipFile")}</button>
+          <button
+            type="button"
+            class="cursor-pointer rounded border border-border bg-surface-subtle px-1.5 py-1 font-mono text-[10px] text-secondary hover:border-accent hover:text-text"
+            title={t("composerTools.skillPickerTitle")}
+            onclick={() => insertSheetSigil("/")}
+          >/ {t("composerTools.chipSkill")}</button>
           {#if goalArmed && goalObjectiveLength > 0}
             <span class="shrink-0 text-2xs tabular-nums {goalObjectiveTooLong ? 'text-danger' : 'text-muted'}">
               {goalObjectiveLength}/5000
@@ -1913,30 +2479,43 @@
           {/if}
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
-          <Button
-            type="button"
-            aria-describedby="revise-comment-tooltip"
-            disabled={!canRevise}
-            onclick={() => revise.mutate({ issueId, instanceId: instance.id, expectedIssueVersion })}
-          >
-            <span class="group/revise-help relative grid size-4 shrink-0 place-items-center">
-              <CircleHelp size={14} aria-hidden="true" />
+          <div class="inline-flex items-center gap-1">
+            <span class="group/revise-help relative inline-flex items-center">
+              <button
+                type="button"
+                class="inline-grid size-6 cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-muted hover:bg-surface-hover hover:text-text"
+                aria-label={t("issues.reviseComment")}
+                aria-describedby="revise-comment-tooltip"
+                title={t("issues.reviseComment")}
+              >
+                <CircleHelp size={14} aria-hidden="true" />
+              </button>
               <span
                 id="revise-comment-tooltip"
-                class="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-30 w-64 -translate-x-1/2 rounded-sm bg-ink px-3 py-2 text-left text-2xs font-normal leading-relaxed text-canvas opacity-0 shadow-raised transition-opacity group-hover/revise-help:opacity-100"
+                class="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 z-30 w-64 rounded-sm bg-ink px-3 py-2 text-left text-2xs font-normal leading-relaxed text-canvas opacity-0 shadow-raised transition-opacity group-hover/revise-help:opacity-100 group-focus-within/revise-help:opacity-100"
                 role="tooltip"
               >
                 {t("issues.reviseComment")}
               </span>
             </span>
-            {#if revise.isPending}<LoaderCircle size={13} class="animate-spin" />{/if}
-            {revise.isPending ? t("issues.revising") : t("issues.revise")}
-          </Button>
+            <Button
+              type="button"
+              aria-describedby="revise-comment-tooltip"
+              disabled={!canRevise}
+              onclick={() => {
+                revise.reset();
+                reviseConfirmOpen = true;
+              }}
+            >
+              {#if revise.isPending}<LoaderCircle size={13} class="animate-spin" />{/if}
+              {revise.isPending ? t("issues.revising") : t("issues.revise")}
+            </Button>
+          </div>
           <Button type="submit" variant="primary"
             class="text-xs"
             disabled={!canSend}
           >
-            <Send size={13} />{t("issues.send")}
+            <Send size={13} />{planMode && !goalArmed ? t("composerTools.sendPlan") : t("issues.send")}
           </Button>
         </div>
       </div>
@@ -1946,9 +2525,9 @@
         <button class="absolute inset-0 cursor-zoom-out border-0 bg-transparent" type="button" aria-label={t("common.close")} onclick={() => (attachmentPreview = undefined)}></button>
         <div class="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
           <img class="max-h-[calc(100vh-8rem)] max-w-full rounded-md object-contain shadow-raised" src={attachmentPreview.dataURL} alt={attachmentPreview.filename} />
-          <div class="flex max-w-full items-center gap-2 rounded-full bg-ink/90 px-3 py-1.5 text-xs text-canvas">
+          <div class="flex max-w-full items-center gap-2 rounded-full bg-black/80 px-3 py-1.5 text-xs text-white">
             <Eye size={12} class="shrink-0" /><span class="truncate">{attachmentPreview.filename}</span>
-            <button class="ml-1 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-canvas/10 text-canvas hover:bg-canvas/20" type="button" aria-label={t("common.close")} onclick={() => (attachmentPreview = undefined)}><X size={13} /></button>
+            <button class="ml-1 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-white/15 text-white hover:bg-white/25" type="button" aria-label={t("common.close")} onclick={() => (attachmentPreview = undefined)}><X size={13} /></button>
           </div>
         </div>
       </div>
@@ -1971,3 +2550,43 @@
     {/if}
   </aside>
 </div>
+
+{#if cancelGoalConfirmOpen && liveGoal}
+  <ConfirmDialog
+    title={t("issues.goalCancel")}
+    description={liveGoal.note || liveGoal.objective}
+    confirmLabel={t("issues.goalCancel")}
+    danger={true}
+    busy={changeGoal.isPending}
+    error={changeGoal.error}
+    onConfirm={() => {
+      if (!liveGoal || changeGoal.isPending) return;
+      changeGoal.mutate({ action: "cancel", goal: liveGoal, instanceId: instance.id, issueId });
+    }}
+    onCancel={() => {
+      if (changeGoal.isPending) return;
+      changeGoal.reset();
+      cancelGoalConfirmOpen = false;
+    }}
+  />
+{/if}
+
+{#if reviseConfirmOpen}
+  <ConfirmDialog
+    title={t("issues.revise")}
+    description={t("issues.reviseComment")}
+    confirmLabel={t("issues.revise")}
+    danger={false}
+    busy={revise.isPending}
+    error={revise.error}
+    onConfirm={() => {
+      if (revise.isPending) return;
+      revise.mutate({ issueId, instanceId: instance.id, expectedIssueVersion });
+    }}
+    onCancel={() => {
+      if (revise.isPending) return;
+      revise.reset();
+      reviseConfirmOpen = false;
+    }}
+  />
+{/if}

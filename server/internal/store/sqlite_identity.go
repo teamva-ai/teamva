@@ -141,27 +141,32 @@ func (s *SQLite) GetUserPreferences(ctx context.Context, userID string) (domain.
 	`, domain.LocaleZhCN, domain.ThemeSystem, now, now, userID); err != nil {
 		return domain.UserPreferences{}, err
 	}
-	return readUserPreferences(s.db.QueryRowContext(ctx, sqliteUserPreferencesSelect, appearanceMetadataKey(userID), userID), userID)
+	return readUserPreferences(s.db.QueryRowContext(ctx, sqliteUserPreferencesSelect, appearanceMetadataKey(userID), approvalModeMetadataKey(userID), userID), userID)
 }
 
 // app_metadata extends preferences without changing the SQLite baseline. The
 // owning user join applies the same soft-deletion scope as user_preferences.
-func appearanceMetadataKey(userID string) string { return "user_appearance:" + userID }
+func appearanceMetadataKey(userID string) string   { return "user_appearance:" + userID }
+func approvalModeMetadataKey(userID string) string { return "user_approval_mode:" + userID }
 
 const sqliteUserPreferencesSelect = `
 	SELECT preferences.user_id, preferences.locale, preferences.locale_explicit, preferences.theme,
-	       preferences.allow_write, preferences.version, appearance.value
+	       preferences.allow_write, preferences.version, appearance.value, approval_mode.value
 	FROM user_preferences preferences
 	JOIN users owning_user ON owning_user.id = preferences.user_id
 	LEFT JOIN app_metadata appearance ON appearance.key = ?
+	LEFT JOIN app_metadata approval_mode ON approval_mode.key = ?
 	WHERE preferences.user_id = ? AND owning_user.deleted_at IS NULL
 `
 
 func readUserPreferences(row scanner, userID string) (domain.UserPreferences, error) {
-	item := domain.UserPreferences{Appearance: domain.Appearance{Palette: "default"}}
+	item := domain.UserPreferences{
+		Appearance:   domain.Appearance{Palette: "default"},
+		ApprovalMode: domain.ApprovalModeFullAccess,
+	}
 	var allowWrite, localeExplicit int
-	var appearance sql.NullString
-	err := row.Scan(&item.UserID, &item.Locale, &localeExplicit, &item.Theme, &allowWrite, &item.Version, &appearance)
+	var appearance, approvalMode sql.NullString
+	err := row.Scan(&item.UserID, &item.Locale, &localeExplicit, &item.Theme, &allowWrite, &item.Version, &appearance, &approvalMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.UserPreferences{}, domain.NotFound("用户", userID)
 	}
@@ -188,6 +193,14 @@ func readUserPreferences(row scanner, userID string) (domain.UserPreferences, er
 			return domain.UserPreferences{}, fmt.Errorf("decode appearance metadata: %w", err)
 		}
 	}
+	if approvalMode.Valid {
+		var decoded string
+		if err := json.Unmarshal([]byte(approvalMode.String), &decoded); err == nil && domain.IsSupportedApprovalMode(decoded) {
+			item.ApprovalMode = decoded
+		} else if domain.IsSupportedApprovalMode(approvalMode.String) {
+			item.ApprovalMode = approvalMode.String
+		}
+	}
 	item.AllowWrite = allowWrite != 0
 	item.LocaleExplicit = localeExplicit != 0
 	return item, err
@@ -197,7 +210,15 @@ func (s *SQLite) UpdateUserPreferences(
 	ctx context.Context, userID string, expectedVersion int64, locale, theme string,
 	allowWrite, localeExplicit bool,
 	appearance *domain.Appearance,
+	approvalMode ...string,
 ) (domain.UserPreferences, error) {
+	var nextApprovalMode string
+	if len(approvalMode) > 0 && approvalMode[0] != "" {
+		if !domain.IsSupportedApprovalMode(approvalMode[0]) {
+			return domain.UserPreferences{}, domain.Invalid("approval_mode must be full_access, auto_edits, or supervised")
+		}
+		nextApprovalMode = approvalMode[0]
+	}
 	var encoded []byte
 	if appearance != nil {
 		if err := appearance.Validate(); err != nil {
@@ -233,7 +254,7 @@ func (s *SQLite) UpdateUserPreferences(
 		return domain.UserPreferences{}, err
 	}
 	if rows, _ := result.RowsAffected(); rows == 0 {
-		current, getErr := readUserPreferences(tx.QueryRowContext(ctx, sqliteUserPreferencesSelect, appearanceMetadataKey(userID), userID), userID)
+		current, getErr := readUserPreferences(tx.QueryRowContext(ctx, sqliteUserPreferencesSelect, appearanceMetadataKey(userID), approvalModeMetadataKey(userID), userID), userID)
 		if getErr != nil {
 			return domain.UserPreferences{}, getErr
 		}
@@ -248,7 +269,19 @@ func (s *SQLite) UpdateUserPreferences(
 			return domain.UserPreferences{}, err
 		}
 	}
-	updated, err := readUserPreferences(tx.QueryRowContext(ctx, sqliteUserPreferencesSelect, appearanceMetadataKey(userID), userID), userID)
+	if nextApprovalMode != "" {
+		encodedMode, err := json.Marshal(nextApprovalMode)
+		if err != nil {
+			return domain.UserPreferences{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO app_metadata (key, value, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+		`, approvalModeMetadataKey(userID), string(encodedMode), sqliteTimeValue(time.Now())); err != nil {
+			return domain.UserPreferences{}, err
+		}
+	}
+	updated, err := readUserPreferences(tx.QueryRowContext(ctx, sqliteUserPreferencesSelect, appearanceMetadataKey(userID), approvalModeMetadataKey(userID), userID), userID)
 	if err != nil {
 		return domain.UserPreferences{}, err
 	}

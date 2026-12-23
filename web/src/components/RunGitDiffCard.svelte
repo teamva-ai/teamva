@@ -35,6 +35,7 @@
     metadata = lease.metadata;
     metadataLimited = lease.limited;
     return () => {
+      observedTargetKey = "";
       lease.release();
       metadata = undefined;
       metadataLimited = false;

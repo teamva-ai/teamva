@@ -406,8 +406,6 @@ describe("Issue comment edit and delete", () => {
 
   it("deletes a comment after confirmation", async () => {
     const calls = stubCommentFetch();
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     render(IssuePanelTestHost, { props: { repositories: [] } });
     await screen.findByText("AI 回复");
 
@@ -416,15 +414,15 @@ describe("Issue comment edit and delete", () => {
     await fireEvent.click(
       within(article as HTMLElement).getByRole("button", { name: t("issues.deleteComment") })
     );
+    const dialog = await screen.findByRole("dialog", { name: t("issues.deleteComment") });
+    await fireEvent.click(within(dialog).getByRole("button", { name: t("common.delete") }));
 
     await waitFor(() => expect(calls.deletes).toHaveLength(1));
-    expect(confirm).toHaveBeenCalledWith(t("common.confirmDelete"));
     expect(calls.deletes[0]).toBe("?expected_version=2");
   });
 
   it("keeps the comment when deletion is cancelled", async () => {
     const calls = stubCommentFetch();
-    vi.stubGlobal("confirm", vi.fn(() => false));
     render(IssuePanelTestHost, { props: { repositories: [] } });
     await screen.findByText("人类评论");
 
@@ -433,6 +431,8 @@ describe("Issue comment edit and delete", () => {
     await fireEvent.click(
       within(article as HTMLElement).getByRole("button", { name: t("issues.deleteComment") })
     );
+    const dialog = await screen.findByRole("dialog", { name: t("issues.deleteComment") });
+    await fireEvent.click(within(dialog).getByRole("button", { name: t("common.cancel") }));
     expect(calls.deletes).toHaveLength(0);
   });
 });
@@ -952,7 +952,6 @@ describe("Issue composer request snapshots", () => {
     const response = new Promise<Response>((done) => { resolve = done; });
     const first = { id: "first", issue_id: "issue-test", author_kind: "user", body: "first body", status: "published", version: 1, created_at: now, updated_at: now };
     const second = { ...first, id: "second", body: "second body" };
-    vi.stubGlobal("confirm", () => true);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "DELETE") return response;
       return envelope({ items: String(input).endsWith("/comments") ? [first, second] : [] });
@@ -962,6 +961,8 @@ describe("Issue composer request snapshots", () => {
     const firstRow = document.querySelector<HTMLElement>('[data-comment-id="first"]')!;
     const secondRow = document.querySelector<HTMLElement>('[data-comment-id="second"]')!;
     await fireEvent.click(within(firstRow).getByRole("button", { name: t("issues.deleteComment") }));
+    const dialog = await screen.findByRole("dialog", { name: t("issues.deleteComment") });
+    await fireEvent.click(within(dialog).getByRole("button", { name: t("common.delete") }));
     await fireEvent.click(within(secondRow).getByRole("button", { name: t("issues.editComment") }));
     await fireEvent.input(within(secondRow).getByRole("textbox", { name: t("issues.editComment") }), { target: { value: "new edit" } });
     resolve(new Response(null, { status: 204 }));

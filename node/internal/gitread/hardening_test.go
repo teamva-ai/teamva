@@ -405,6 +405,48 @@ func TestSubscriberOverflowCoalescesNewestEventPerRepository(t *testing.T) {
 	}
 }
 
+func TestSubscriberOverflowBeyondCapacityDoesNotDeadlock(t *testing.T) {
+	service := New()
+	t.Cleanup(func() { _ = service.Close() })
+	subscriber := &eventSubscriber{channel: make(chan nodeprotocol.GitEvent, maxRepositories)}
+	service.mu.Lock()
+	service.subscribers["project"] = map[*eventSubscriber]struct{}{subscriber: {}}
+	service.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.mu.Lock()
+		defer service.mu.Unlock()
+		for index := 0; index < maxRepositories+16; index++ {
+			service.emitLocked("project", nodeprotocol.GitEvent{
+				RepositoryID: fmt.Sprintf("repository-%02d", index),
+				Generation:   int64(index + 1),
+				Reason:       "overflow",
+			})
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("emitLocked deadlocked s.mu when distinct repositories exceeded subscriber channel capacity")
+	}
+
+	seen := make(map[string]nodeprotocol.GitEvent)
+	for len(subscriber.channel) > 0 {
+		event := <-subscriber.channel
+		seen[event.RepositoryID] = event
+	}
+	if len(seen) != maxRepositories {
+		t.Fatalf("expected %d buffered events, got %d", maxRepositories, len(seen))
+	}
+	newestID := fmt.Sprintf("repository-%02d", maxRepositories+15)
+	if event, ok := seen[newestID]; !ok || event.Generation != int64(maxRepositories+16) {
+		t.Fatalf("expected newest event %s to be preserved, got %+v (present=%v)", newestID, event, ok)
+	}
+}
+
 func TestStatusUsesAreaSpecificModesForPartiallyStagedTypeChange(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink mode fixture requires Unix")

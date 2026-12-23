@@ -47,7 +47,7 @@ describe("FieldGroup structure and accessibility", () => {
     expect(slot).toContainElement(input);
     const trigger = within(slot as HTMLElement).getByRole("button");
     expect(trigger).toHaveAttribute("type", "button");
-    expect(trigger).toHaveAttribute("aria-controls", input.getAttribute("list"));
+    expect(trigger).toHaveAttribute("aria-controls", input.getAttribute("aria-controls"));
     expect(trigger).not.toHaveAttribute("aria-labelledby");
     expect(trigger).not.toHaveAttribute("id", input.id);
     expect(input).toHaveAccessibleDescription("Choose or enter a model");

@@ -104,7 +104,18 @@ RESOURCE_ID="$(data '.id')"
 RESOURCE_VERSION="$(data '.version')"
 api POST "/v1/projects/$PROJECT_ID/resources/$RESOURCE_ID/validate" 202 \
   "$(jq -cn --argjson version "$RESOURCE_VERSION" '{expected_version:$version}')"
-[[ "$(data '.status')" == ready ]] || fail 'isolated Goal resource is not ready'
+resource_ready=false
+for ((attempt = 0; attempt < 100; attempt++)); do
+  api GET "/v1/projects/$PROJECT_ID/resources" 200 >/dev/null
+  resource_status="$(jq -r --arg id "$RESOURCE_ID" '.data.items[] | select(.id == $id) | .status // ""' <<<"$RESPONSE")"
+  if [[ "$resource_status" == ready ]]; then
+    resource_ready=true
+    break
+  fi
+  [[ "$resource_status" != failed ]] || fail 'isolated Goal resource validation failed'
+  sleep 0.1
+done
+[[ "$resource_ready" == true ]] || fail 'isolated Goal resource is not ready'
 
 SYSTEM_PROMPT='你是持续目标真实验收 Agent。必须在当前隔离工作目录实际操作并验证结果，不能只描述计划或伪造结果。严格遵守用户目标中的轮次条件；每个工作轮次结束前必须调用 issue_comment_create 更新进度。如果系统随后明确说明独立审核已经确认完成并要求最终总结，最终评论必须包含 [GOAL_FINAL_COMPLETE]。'
 api POST "/v1/computers/$COMPUTER_ID/agents" 201 \

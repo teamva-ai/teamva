@@ -8,11 +8,13 @@
   import { queryClient } from "../lib/query";
   import type { Issue, Page, Run, ScheduledTask, ScheduledTaskRequest } from "../lib/types";
   import { localeInfo } from "../lib/i18n.svelte";
-  import { scheduleValid, scheduleSummary, scheduleInstantLabel, type ScheduleConfig } from "../lib/scheduleConfig";
+  import { scheduleValid, scheduleSummary, scheduleInstantLabel, validTimezone, type ScheduleConfig } from "../lib/scheduleConfig";
   import { location, navigate } from "../lib/router.svelte";
   import { scheduleErrorCode, scheduleRunTarget, type ScheduleHistoryRun } from "../lib/scheduleHistory";
+  import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import EmptyState from "../components/EmptyState.svelte";
   import ErrorNotice from "../components/ErrorNotice.svelte";
+  import Link from "../components/Link.svelte";
   import Field from "../ui/Field.svelte";
   import Loading from "../components/Loading.svelte";
   import Modal from "../ui/Modal.svelte";
@@ -50,6 +52,13 @@
   let modalPreview = $state<{ times: string[]; dst_note: string } | null>(null);
   let activeProjectId = $state("");
   let debouncedSchedule = $state<ScheduleConfig | null>(null);
+  let editorBaseline = $state("");
+  let confirmDiscardOpen = $state(false);
+
+  function editorSnapshot(): string {
+    return JSON.stringify([modalName, modalSchedule, modalIssueMode, modalIssueId, modalPrompt, modalAgentId]);
+  }
+  const editorDirty = $derived(editorOpen && editorBaseline !== "" && editorSnapshot() !== editorBaseline);
 
   // 表达式输入后短暂防抖再预览，避免每个字符都请求。
   $effect(() => {
@@ -74,7 +83,9 @@
     editorToken++;
     createTask.reset(); updateTask.reset();
     editingTask = null;
+    confirmDiscardOpen = false;
     resetEditorFields();
+    editorBaseline = editorSnapshot();
     editorOpen = true;
   }
 
@@ -82,6 +93,7 @@
     editorToken++;
     createTask.reset(); updateTask.reset();
     editingTask = task;
+    confirmDiscardOpen = false;
     modalName = task.name;
     nameEdited = false;
     modalSchedule = taskSchedule(task);
@@ -91,28 +103,44 @@
     modalPrompt = textContent(task.prompt);
     modalAgentId = task.agent_id ?? "";
     modalPreview = null;
+    editorBaseline = editorSnapshot();
     editorOpen = true;
   }
 
   function closeEditor() {
+    confirmDiscardOpen = false;
     editorOpen = false;
     editingTask = null;
+    editorBaseline = "";
     resetEditorFields();
+  }
+
+  function requestCloseEditor() {
+    if (saving) return;
+    if (editorDirty) {
+      confirmDiscardOpen = true;
+      return;
+    }
+    closeEditor();
   }
 
   const tasks = createQuery<Page<ScheduledTask>>(() => ({
     queryKey: ["schedules", project?.id],
     queryFn: ({ signal, queryKey }) => api<Page<ScheduledTask>>(`/projects/${encodeURIComponent(String(queryKey[1]))}/scheduled-tasks`, { signal }),
     enabled: Boolean(project),
-    refetchInterval: 2_000
+    refetchInterval: editorOpen || Boolean(historyTask) ? false : 2_000
   }));
   $effect(() => {
     if (!editingTask) return;
     const latest = tasks.data?.items.find((task) => task.id === editingTask?.id && task.project_id === project?.id);
     const body = (task: ScheduledTask) => JSON.stringify({ ...task, name: "", version: 0, updated_at: "" });
     if (latest && latest.version > editingTask.version && body(latest) === body(editingTask)) {
+      const wasClean = !editorDirty;
       editingTask = latest;
-      if (!nameEdited) modalName = latest.name;
+      if (!nameEdited) {
+        modalName = latest.name;
+        if (wasClean) editorBaseline = editorSnapshot();
+      }
     }
   });
   const requestedScheduleId = $derived(new URLSearchParams(location.search).get("schedule") ?? "");
@@ -174,6 +202,7 @@
         body: { expected_version: item.version }
       }),
     onSuccess: (_updated, input) => {
+      toastSuccess(t("schedules.toggled"));
       queryClient.invalidateQueries({ queryKey: ["schedules", input.project_id] });
     }
   }));
@@ -182,8 +211,11 @@
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey("schedule") }
       }),
-    onSuccess: () => {
+    onSuccess: (_result, item) => {
       toastSuccess(t("schedules.triggered"));
+      void queryClient.invalidateQueries({ queryKey: ["schedules", item.project_id] });
+      void queryClient.invalidateQueries({ queryKey: ["schedule-runs", item.id] });
+      void queryClient.invalidateQueries({ queryKey: ["issues", item.project_id] });
     }
   }));
   const previewQuery = createQuery<{ times: string[]; dst_note: string }>(() => ({
@@ -225,16 +257,35 @@
    // identity protection must not prevent scheduled Issue work.
    const readyAgents = $derived(selectableComputerAgents.filter((item) => Boolean(item.current_revision_id)));
    const hasUnconfiguredAgents = $derived(selectableComputerAgents.some((item) => !item.current_revision_id));
+  const hasExistingIssueTasks = $derived(
+    Boolean(tasks.data?.items.some((item) => item.issue_mode === "existing" && item.issue_id))
+  );
   const issues = createQuery<Page<Issue>>(() => ({
     queryKey: ["schedule-issues", project?.id],
     queryFn: ({ signal }) => api<Page<Issue>>(`/projects/${project!.id}/issues`, { signal }),
-    enabled: editorOpen && modalIssueMode === "existing" && Boolean(project), retry: false
+    enabled: Boolean(project) && ((editorOpen && modalIssueMode === "existing") || hasExistingIssueTasks),
+    retry: false
   }));
+  const issuesById = $derived(new Map((issues.data?.items ?? []).map((item) => [item.id, item])));
   const eligibleIssues = $derived((issues.data?.items ?? []).filter((item) => item.project_id === project?.id && item.status === "open"));
   const visibleIssues = $derived(eligibleIssues.filter((item) => `${item.title} ${item.id}`.toLocaleLowerCase().includes(issueSearch.trim().toLocaleLowerCase())).slice(0, 100));
   const selectedIssue = $derived(eligibleIssues.find((item) => item.id === modalIssueId));
   const saving = $derived(createTask.isPending || updateTask.isPending);
    const canSave = $derived(Boolean((!editingTask || !nameEdited || modalName.trim()) && modalPrompt.trim() && readyAgents.some((item) => item.id === modalAgentId) && scheduleValid(modalSchedule) && !(previewCurrent && previewQuery.error) && !saving && (modalIssueMode === "new" || (selectedIssue && !issues.isLoading && !issues.error))));
+  const saveDisabledReason = $derived.by(() => {
+    if (saving) return "";
+    const missing: string[] = [];
+    if (editingTask && nameEdited && !modalName.trim()) missing.push(t("schedules.taskName"));
+    if (!readyAgents.some((item) => item.id === modalAgentId)) missing.push(t("schedules.agent"));
+    if (modalIssueMode === "existing" && (!selectedIssue || issues.isLoading || Boolean(issues.error))) {
+      missing.push(t("scheduleEditor.selectIssue"));
+    }
+    if (!scheduleValid(modalSchedule) || (previewCurrent && Boolean(previewQuery.error))) {
+      missing.push(t("scheduleEditor.previewInvalid"));
+    }
+    if (!modalPrompt.trim()) missing.push(t("schedules.prompt"));
+    return missing.join(" · ");
+  });
   const historyRuns = createQuery<Page<ScheduleHistoryRun>>(() => ({
     queryKey: ["schedule-runs", historyTask?.id],
     queryFn: ({ signal, queryKey }) => api<Page<ScheduleHistoryRun>>(`/scheduled-tasks/${encodeURIComponent(String(queryKey[1]))}/runs`, { signal }),
@@ -292,22 +343,36 @@
         <div class="grid">
           {#each tasks.data.items as task (task.id)}
             {@const agent = localAgents.find((item) => item.id === task.agent_id)}
-            <article class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-border px-5 py-4 last:border-b-0 max-md:grid-cols-[auto_1fr]" class:search-target-flash={requestedScheduleId === task.id} data-schedule-id={task.id}>
+            {@const linkedIssue = task.issue_id ? issuesById.get(task.issue_id) : undefined}
+            <article class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-border px-5 py-4 last:border-b-0 max-lg:grid-cols-[auto_1fr]" class:search-target-flash={requestedScheduleId === task.id} data-schedule-id={task.id}>
               <div class="grid size-[34px] place-items-center rounded-sm bg-accent-subtle text-accent"><CalendarClock size={18} /></div>
-              <div>
+              <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2"><strong class="break-words">{task.name}</strong><StatusBadge status={task.enabled ? "enabled" : "disabled"} /></div>
                 <p class="my-[5px] line-clamp-2 whitespace-pre-wrap break-words text-xs">{textContent(task.prompt)}</p>
                 <small class="text-xs text-muted">{t(task.schedule_kind === "daily" ? "scheduleEditor.daily" : task.schedule_kind === "weekly" ? "scheduleEditor.weekly" : task.schedule_kind === "once" ? "schedules.once" : "schedules.cron")} · {scheduleSummary(taskSchedule(task), localeInfo.value)} · {agent?.name ?? task.agent_id}</small>
-                {#if task.issue_mode === "new" || task.issue_mode === "existing"}<p class="mt-1 text-xs text-muted">{task.issue_mode === "existing" ? `${t("scheduleEditor.existingIssueLabel")} · ${task.issue_id}` : t("scheduleEditor.newIssueEachRun")}</p>{/if}
+                {#if task.issue_mode === "new" || task.issue_mode === "existing"}
+                  <p class="mt-1 text-xs text-muted">
+                    {#if task.issue_mode === "existing" && task.issue_id}
+                      {t("scheduleEditor.existingIssueLabel")} ·
+                      {#if linkedIssue}
+                        <Link to={`/issues?issue=${encodeURIComponent(linkedIssue.id)}`} class="text-accent no-underline hover:underline">{linkedIssue.title}</Link>
+                      {:else}
+                        <Link to={`/issues?issue=${encodeURIComponent(task.issue_id)}`} class="text-accent no-underline hover:underline">{task.issue_id}</Link>
+                      {/if}
+                    {:else}
+                      {t("scheduleEditor.newIssueEachRun")}
+                    {/if}
+                  </p>
+                {/if}
                 {#if task.last_dispatch_error}<p role="status" class="mt-1 text-xs text-warning">{t("schedules.lastError")}: <code>{scheduleErrorCode(task.last_dispatch_error)}</code></p>{/if}
               </div>
-              <div class="grid justify-items-end gap-2 text-[11px] text-muted max-md:col-span-2 max-md:justify-items-start">
+              <div class="grid justify-items-end gap-2 text-[11px] text-muted max-lg:col-span-2 max-lg:justify-items-start">
                 <span>{t("schedules.nextRun", { time: scheduleInstantLabel(task.next_run_at, task.timezone, localeInfo.value) })}</span>
-                <div class="flex flex-wrap justify-end gap-2 max-md:justify-start">
-                  <Button type="button" onclick={() => openEditEditor(task)}><Pencil size={13} />{t("schedules.edit")}</Button>
-                  <Button type="button" onclick={() => (historyTask = task)}>{t("schedules.history")}</Button>
-                  <Button type="button" disabled={!task.enabled || runNow.isPending} loading={runNow.isPending && runNow.variables?.id === task.id} onclick={() => runNow.mutate(task)}><RotateCcw size={13} />{t("schedules.runNow")}</Button>
-                  <Button type="button" disabled={toggle.isPending} onclick={() => toggle.mutate(task)}>
+                <div class="flex flex-wrap justify-end gap-2 max-lg:justify-start">
+                  <Button controlSize="sm" type="button" onclick={() => openEditEditor(task)}><Pencil size={13} />{t("schedules.edit")}</Button>
+                  <Button controlSize="sm" type="button" onclick={() => (historyTask = task)}>{t("schedules.history")}</Button>
+                  <Button controlSize="sm" type="button" disabled={!task.enabled || runNow.isPending} loading={runNow.isPending && runNow.variables?.id === task.id} onclick={() => runNow.mutate(task)}><RotateCcw size={13} />{t("schedules.runNow")}</Button>
+                  <Button controlSize="sm" type="button" disabled={toggle.isPending} loading={toggle.isPending && toggle.variables?.id === task.id} onclick={() => toggle.mutate(task)}>
                     {#if task.enabled}<Pause size={13} />{:else}<Play size={13} />{/if}
                     {task.enabled ? t("schedules.pause") : t("schedules.resume")}
                   </Button>
@@ -328,7 +393,7 @@
       closeDisabled={saving}
       maxWidth={1080}
       data-schedule-editor-dialog
-      onClose={closeEditor}
+      onClose={requestCloseEditor}
     >
       {#if (previewCurrent && previewQuery.error) || createTask.error || updateTask.error}<ErrorNotice error={(previewCurrent && previewQuery.error) || createTask.error || updateTask.error} />{/if}
       <form id={editorFormId} class="grid gap-4" aria-label={editingTask ? t("schedules.editTitle") : t("schedules.createTitle")} onsubmit={submitSchedule}>
@@ -354,8 +419,8 @@
         </Field>
         </FieldGroup>
         <p class="-mt-2 text-xs leading-relaxed text-muted">{t(modalIssueMode === "new" ? "scheduleEditor.issueNewHint" : "scheduleEditor.issueExistingHint")}</p>
-        {#if hasUnconfiguredAgents}<p class="text-xs text-warning">{t("scheduleEditor.unconfiguredAgentsHint")} <a href="/agents" class="text-accent underline">{t("scheduleEditor.configureAgent")}</a></p>
-        {:else if !selectableComputerAgents.length}<p class="text-xs text-warning">{t("scheduleEditor.noAgents")} <a href="/agents" class="text-accent underline">{t("scheduleEditor.configureAgent")}</a></p>{/if}
+        {#if hasUnconfiguredAgents}<p class="text-xs text-warning">{t("scheduleEditor.unconfiguredAgentsHint")} <Link to="/agents" class="text-accent underline">{t("scheduleEditor.configureAgent")}</Link></p>
+        {:else if !selectableComputerAgents.length}<p class="text-xs text-warning">{t("scheduleEditor.noAgents")} <Link to="/agents" class="text-accent underline">{t("scheduleEditor.configureAgent")}</Link></p>{/if}
         {#if modalIssueMode === "existing"}
           {#if issues.error}<ErrorNotice error={issues.error} onRetry={() => void issues.refetch()} />{/if}
           <div class="grid gap-2 rounded-sm border border-border bg-surface-subtle p-3">
@@ -371,7 +436,7 @@
           </div>
         {/if}
         <div class="border-t border-border pt-4"><SchedulePicker bind:value={modalSchedule} disabled={saving} /></div>
-        {#if modalPreview}
+        {#if modalPreview && validTimezone(modalSchedule.timezone)}
           <div class="grid gap-1.5 rounded-sm border border-border bg-surface-subtle p-3 text-[11px]">
             <strong>{t("schedules.futureTriggers")}</strong>
             {#each modalPreview.times as time (time)}
@@ -390,10 +455,19 @@
         </fieldset>
       </form>
       {#snippet footer()}
-        <div class="flex flex-wrap justify-end gap-2">
-          <span class="flex-1"></span>
-          <Button type="button" disabled={saving} onclick={closeEditor}>{t("common.cancel")}</Button>
-          <Button type="submit" form={editorFormId} variant="primary" loading={saving} disabled={!canSave}>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <span class="min-w-0 flex-1 text-xs text-muted">
+            {#if !canSave && saveDisabledReason}{saveDisabledReason}{/if}
+          </span>
+          <Button type="button" disabled={saving} onclick={requestCloseEditor}>{t("common.cancel")}</Button>
+          <Button
+            type="submit"
+            form={editorFormId}
+            variant="primary"
+            loading={saving}
+            disabled={!canSave}
+            title={!canSave && saveDisabledReason ? saveDisabledReason : undefined}
+          >
             {editingTask ? t("common.save") : t("schedules.create")}
           </Button>
         </div>
@@ -422,14 +496,30 @@
                   {#if item.last_error}<div><dt class="inline">{t("schedules.lastError")}: </dt><dd class="inline"><code>{scheduleErrorCode(item.last_error)}</code></dd></div>{/if}
                 </dl>
               </div>
-              {#if item.run_id}<Button type="button" disabled={openHistoryRun.isPending} onclick={() => {
-                if (item.run_id && historyTask) openHistoryRun.mutate({ runId: item.run_id, projectId: historyTask.project_id, taskId: historyTask.id });
-              }}>{t("schedules.openRun")}</Button>{/if}
+              {#if item.run_id}<Button
+                type="button"
+                controlSize="sm"
+                loading={openHistoryRun.isPending && openHistoryRun.variables?.runId === item.run_id}
+                disabled={openHistoryRun.isPending}
+                onclick={() => {
+                  if (item.run_id && historyTask) openHistoryRun.mutate({ runId: item.run_id, projectId: historyTask.project_id, taskId: historyTask.id });
+                }}>{t("schedules.openRun")}</Button>{/if}
             </article>
           {/each}
         </div>
       {/if}
     </Modal>
+  {/if}
+
+  {#if confirmDiscardOpen}
+    <ConfirmDialog
+      title={t("agents.unsaved")}
+      description={t("common.unsavedChanges")}
+      confirmLabel={t("common.discardChanges")}
+      danger={false}
+      onConfirm={closeEditor}
+      onCancel={() => (confirmDiscardOpen = false)}
+    />
   {/if}
 
 </RequireProject>

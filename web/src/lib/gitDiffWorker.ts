@@ -34,6 +34,7 @@ export function createGitDiffWorkerPool(): WorkerPoolManager | undefined {
   void pool.initialize().catch(() => {
     // FileDiff has its own plain-text error path; failed workers are terminated
     // rather than left running after the page closes.
+    if (sharedPool === pool) sharedPool = undefined;
     pool.terminate();
   });
   return pool;

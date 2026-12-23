@@ -322,8 +322,20 @@ func (s *SQLite) UpdateConversationGraphTitle(ctx context.Context, userID, graph
 		return graph, err
 	}
 	if graph.Title != title {
-		if _, err := tx.ExecContext(ctx, `UPDATE conversation_graphs SET title=?,version=version+1,updated_at=? WHERE id=? AND version=?`, title, sqliteTimeValue(time.Now()), graphID, expectedVersion); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE conversation_graphs SET title=?,version=version+1,updated_at=? WHERE id=? AND version=? AND deleted_at IS NULL`, title, sqliteTimeValue(time.Now()), graphID, expectedVersion)
+		if err != nil {
 			return graph, err
+		}
+		if rows, err := result.RowsAffected(); err != nil {
+			return graph, err
+		} else if rows != 1 {
+			var currentVersion int64
+			if lookupErr := tx.QueryRowContext(ctx, `SELECT version FROM conversation_graphs WHERE id=? AND deleted_at IS NULL`, graphID).Scan(&currentVersion); errors.Is(lookupErr, sql.ErrNoRows) {
+				return graph, domain.NotFound("图对话", graphID)
+			} else if lookupErr != nil {
+				return graph, lookupErr
+			}
+			return graph, versionConflict(currentVersion)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -461,13 +473,13 @@ func (s *SQLite) DeleteConversationGraph(ctx context.Context, userID, graphID st
 	if graph.Version != expectedVersion {
 		return domain.Conflict("version_conflict", "图对话已被修改", nil)
 	}
-	if err := deleteConversationGraphTx(ctx, tx, graphID); err != nil {
+	if err := deleteConversationGraphTx(ctx, tx, graphID, expectedVersion, "", 0); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func deleteConversationGraphTx(ctx context.Context, tx *sql.Tx, graphID string) error {
+func deleteConversationGraphTx(ctx context.Context, tx *sql.Tx, graphID string, expectedGraphVersion int64, rootNodeID string, expectedRootVersion int64) error {
 	now := sqliteTimeValue(time.Now())
 	var hasGoal bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_goals cg
@@ -489,6 +501,53 @@ func deleteConversationGraphTx(ctx context.Context, tx *sql.Tx, graphID string) 
 	if active {
 		return domain.Conflict("target_busy", "对话仍在执行，请先停止运行", nil)
 	}
+	if rootNodeID != "" {
+		result, err := tx.ExecContext(ctx, `
+			UPDATE conversation_nodes SET deleted_at = ?, updated_at = ?, version = version + 1
+			WHERE id = ? AND version = ? AND deleted_at IS NULL
+		`, now, now, rootNodeID, expectedRootVersion)
+		if err != nil {
+			return err
+		}
+		if rows, err := result.RowsAffected(); err != nil {
+			return err
+		} else if rows != 1 {
+			var currentVersion int64
+			if lookupErr := tx.QueryRowContext(ctx, `SELECT version FROM conversation_nodes WHERE id = ? AND deleted_at IS NULL`, rootNodeID).Scan(&currentVersion); errors.Is(lookupErr, sql.ErrNoRows) {
+				return domain.NotFound("对话节点", rootNodeID)
+			} else if lookupErr != nil {
+				return lookupErr
+			}
+			return versionConflict(currentVersion)
+		}
+	}
+	if expectedGraphVersion > 0 {
+		result, err := tx.ExecContext(ctx, `
+			UPDATE conversation_graphs SET deleted_at = ?, updated_at = ?, version = version + 1
+			WHERE id = ? AND version = ? AND deleted_at IS NULL
+		`, now, now, graphID, expectedGraphVersion)
+		if err != nil {
+			return err
+		}
+		if rows, err := result.RowsAffected(); err != nil {
+			return err
+		} else if rows != 1 {
+			var currentVersion int64
+			if lookupErr := tx.QueryRowContext(ctx, `SELECT version FROM conversation_graphs WHERE id = ? AND deleted_at IS NULL`, graphID).Scan(&currentVersion); errors.Is(lookupErr, sql.ErrNoRows) {
+				return domain.NotFound("图对话", graphID)
+			} else if lookupErr != nil {
+				return lookupErr
+			}
+			return versionConflict(currentVersion)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE conversation_graphs SET deleted_at = ?, updated_at = ?, version = version + 1
+			WHERE id = ? AND deleted_at IS NULL
+		`, now, now, graphID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE conversation_messages SET deleted_at = ?, updated_at = ?
 		WHERE deleted_at IS NULL AND node_id IN (SELECT id FROM conversation_nodes WHERE graph_id = ?)
@@ -498,12 +557,6 @@ func deleteConversationGraphTx(ctx context.Context, tx *sql.Tx, graphID string) 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE conversation_nodes SET deleted_at = ?, updated_at = ?, version = version + 1
 		WHERE deleted_at IS NULL AND graph_id = ?
-	`, now, now, graphID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE conversation_graphs SET deleted_at = ?, updated_at = ?, version = version + 1
-		WHERE id = ? AND deleted_at IS NULL
 	`, now, now, graphID); err != nil {
 		return err
 	}
@@ -537,6 +590,9 @@ func (s *SQLite) UpdateConversationNode(ctx context.Context, userID, nodeID stri
 	mutate(&item)
 	item.AgentID = strings.TrimSpace(item.AgentID)
 	item.Title = strings.TrimSpace(item.Title)
+	if (item.TitleEdited || item.Title != original.Title) && item.Title == "" {
+		return domain.ConversationNode{}, domain.Invalid("节点标题不能为空")
+	}
 	if len([]rune(item.Title)) > domain.ConversationTitleLimit {
 		return domain.ConversationNode{}, domain.Invalid("节点标题过长")
 	}
@@ -639,12 +695,26 @@ func (s *SQLite) DeleteConversationNode(ctx context.Context, userID, nodeID stri
 		return domain.Conflict("version_conflict", "对话节点已被修改", nil)
 	}
 	if item.ParentID == "" {
-		if err := deleteConversationGraphTx(ctx, tx, item.GraphID); err != nil {
+		if err := deleteConversationGraphTx(ctx, tx, item.GraphID, 0, nodeID, expectedVersion); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 	now := sqliteTimeValue(time.Now())
+	var hasGoal bool
+	if err := tx.QueryRowContext(ctx, `
+		WITH RECURSIVE subtree(id) AS (
+			SELECT ? UNION ALL
+			SELECT n.id FROM conversation_nodes n JOIN subtree s ON n.parent_id = s.id WHERE n.deleted_at IS NULL
+		)
+		SELECT EXISTS(SELECT 1 FROM conversation_goals WHERE node_id IN (SELECT id FROM subtree)
+		  AND status IN ('active','paused','blocked','budget_reached'))
+	`, nodeID).Scan(&hasGoal); err != nil {
+		return err
+	}
+	if hasGoal {
+		return domain.Conflict("goal_already_exists", "请先完成或取消子树中的目标", nil)
+	}
 	var active bool
 	if err := tx.QueryRowContext(ctx, `
 		WITH RECURSIVE subtree(id) AS (
@@ -658,6 +728,24 @@ func (s *SQLite) DeleteConversationNode(ctx context.Context, userID, nodeID stri
 	}
 	if active {
 		return domain.Conflict("target_busy", "对话仍在执行，请先停止运行", nil)
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE conversation_nodes SET deleted_at = ?, updated_at = ?, version = version + 1
+		WHERE id = ? AND version = ? AND deleted_at IS NULL
+	`, now, now, nodeID, expectedVersion)
+	if err != nil {
+		return err
+	}
+	if rows, err := result.RowsAffected(); err != nil {
+		return err
+	} else if rows != 1 {
+		var currentVersion int64
+		if lookupErr := tx.QueryRowContext(ctx, `SELECT version FROM conversation_nodes WHERE id = ? AND deleted_at IS NULL`, nodeID).Scan(&currentVersion); errors.Is(lookupErr, sql.ErrNoRows) {
+			return domain.NotFound("对话节点", nodeID)
+		} else if lookupErr != nil {
+			return lookupErr
+		}
+		return versionConflict(currentVersion)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		WITH RECURSIVE subtree(id) AS (

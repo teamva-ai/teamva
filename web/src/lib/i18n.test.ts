@@ -6,7 +6,14 @@ import {
 import { auditActionLabel } from "./helpers";
 
 describe("i18n", () => {
-  afterEach(() => { localStorage.clear(); applyLocale("en-US"); });
+  const originalLanguages = navigator.languages;
+  const originalLanguage = navigator.language;
+  afterEach(() => {
+    Object.defineProperty(navigator, "languages", { value: originalLanguages, configurable: true });
+    Object.defineProperty(navigator, "language", { value: originalLanguage, configurable: true });
+    localStorage.clear();
+    applyLocale("en-US");
+  });
   beforeEach(() => {
     localStorage.clear();
     applyLocale("zh-CN");

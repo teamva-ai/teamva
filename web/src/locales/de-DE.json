@@ -17,7 +17,9 @@
     "darkMode": "Dunkelmodus",
     "lightMode": "Hellmodus",
     "confirmDelete": "Löschen? Diese Aktion kann nicht rückgängig gemacht werden.",
-    "unsavedChanges": "Es gibt ungespeicherte Änderungen. Trotzdem verlassen?"
+    "unsavedChanges": "Es gibt ungespeicherte Änderungen. Trotzdem verlassen?",
+    "error": "Fehler",
+    "empty": "Leer"
   },
   "status": {
     "idle": "Idle",
@@ -125,7 +127,8 @@
     "recentActivity": "Zuletzt aktualisiert",
     "title": "Übersicht",
     "noProjectNote": "Keine Projektnotiz",
-    "newIssue": "Neue Aufgabe"
+    "newIssue": "Neue Aufgabe",
+    "openTasks": "Offene Aufgaben"
   },
   "resources": {
     "notFound": "Diese Ressource wurde im Projekt nicht gefunden",
@@ -141,6 +144,8 @@
     "path": "Wegstrecke",
     "status": "Status",
     "updatedAt": "Aktualisiert",
+    "browse": "Durchsuchen",
+    "operations": "Aktionen",
     "open": "Offen",
     "openWith": "Offenes Codeverzeichnis",
     "openCodeDirectory": "Öffnen Sie das Codeverzeichnis mit einer lokalen App",
@@ -148,7 +153,7 @@
     "terminalCwdHint": "Das Terminal öffnet sich mit diesem Codeverzeichnis als aktuelles Arbeitsverzeichnis (CWD).",
     "revalidate": "Revalidierung",
     "deleteResource": "Ressourcen löschen",
-    "deleteConfirm": "Ressource „{{name}} löschen? Das kann nicht rückgängig gemacht werden.",
+    "deleteConfirm": "Ressource „{{name}}“ löschen? Das kann nicht rückgängig gemacht werden.",
     "addTitle": "Hinzufügen von Projektressourcen",
     "addDesc": "Geben Sie einen Pfad ein, durchsuchen Sie Verzeichnisse oder verwenden Sie den Systemverzeichnis-Picker.",
     "resourceType": "Ressourcenart",
@@ -532,7 +537,41 @@
     "computerUseInstalled": "open-computer-use {{version}} installiert",
     "computerUseInstallHint": "Falls nicht installiert, oben installieren; open-computer-use fragt danach nach Bedienungshilfen und Bildschirmaufnahme.",
     "computerUseInstalling": "Wird installiert…",
-    "computerUseNotInstalled": "open-computer-use ist nicht installiert"
+    "computerUseNotInstalled": "open-computer-use ist nicht installiert",
+    "approvalMode": "Befehls- & Tool-Freigaben",
+    "approvalModeHint": "Steuert, ob Agents vor Befehlen oder Dateibearbeitungen eine Freigabe anfordern",
+    "approvalFullAccess": "Vollzugriff (Standard)",
+    "approvalAutoEdits": "Bearbeitungen automatisch, Befehle prüfen",
+    "approvalSupervised": "Überwacht (Bearbeitungen und Befehle prüfen)",
+    "relayTab": "E2E-Relay",
+    "relayTitle": "E2E-verschlüsseltes Relay (Fernzugriff)",
+    "relayDesc": "Verbindet lokales Teamva über ein selbst gehostetes Rust-Blind-Relay (relay/). E2E-Verschlüsselung (X25519 + PSK + AES-256-GCM) wird nur zwischen Client und Host entschlüsselt.",
+    "relayStatusLabel": "Status: ",
+    "relayStatusConnected": "Verbunden",
+    "relayStatusReconnecting": "Verbindet erneut…",
+    "relayStatusDisabled": "Deaktiviert",
+    "relayEnableToggle": "E2E-verschlüsseltes Relay aktivieren",
+    "relayUrl": "Öffentliche Relay-URL",
+    "relayUrlHint": "Unterstützt wss://, ws://, https:// oder http://",
+    "relayTunnelId": "Tunnel-ID",
+    "relayTunnelIdHint": "4–64 Zeichen: Buchstaben, Ziffern, - oder _",
+    "relayHostToken": "Host-Registrierungstoken (optional)",
+    "relayHostTokenHint": "Nur erforderlich, wenn das Relay mit --token läuft; leer lassen zum Behalten",
+    "relayPassphrase": "E2E-Kopplungspassphrase",
+    "relayPassphraseHint": "Mindestens 8 Zeichen; lokal (0600) gespeichert und nie an das Relay gesendet",
+    "relayKeepSecret": "Konfiguriert; leer lassen zum Behalten",
+    "relaySave": "Relay-Einstellungen speichern",
+    "relaySavedEnabled": "Gespeichert und E2E-Relay-Tunnel gestartet",
+    "relaySavedDisabled": "E2E-Relay deaktiviert",
+    "relayClientCmdTitle": "Nativer Client-Proxy-Befehl (geschützt gegen bösartige CA-MITM)",
+    "relayBrowserUrlTitle": "Direkte Browser-URL (erfordert Relay --web-dir)",
+    "relayCopy": "Kopieren",
+    "relayCopied": "Kopiert",
+    "relayConnectTitle": "Über E2E-verschlüsseltes Relay verbinden",
+    "relayConnectDesc": "Stellt einen E2E-verschlüsselten WebCrypto-Tunnel (X25519 + PSK + AES-256-GCM) direkt zu Ihrem lokalen Teamva-Host her.",
+    "relayConnectAction": "Verbinden & Workbench öffnen",
+    "relayConnecting": "Authentifizierung…",
+    "relayMissingFields": "Bitte Relay-URL, Tunnel-ID und Passphrase ausfüllen"
   },
   "logs": {
     "title": "Protokolle",
@@ -556,6 +595,20 @@
   "audit": {
     "user": {
       "preferences_updated": "Aktualisierte Benutzerpräferenzen"
+    },
+    "programming_tool": {
+      "executable_updated": "Pfad der Programmier-CLI aktualisiert"
+    },
+    "relay": {
+      "updated": "E2E-Relay-Einstellungen aktualisiert"
+    },
+    "git": {
+      "committed": "Git-Änderungen committet",
+      "worktree_merged": "Isolierten Aufgaben-Branch zusammengeführt",
+      "pr_created": "Pull Request erstellt"
+    },
+    "checkpoint": {
+      "rolled_back": "Ausführungs-Checkpoint zurückgesetzt"
     }
   },
   "errors": {
@@ -644,10 +697,10 @@
     "disabled": "Behinderte",
     "edit": "Edit",
     "deleteAgent": "Löschmittel",
-    "deleteConfirm": "Agent \"{name}\" löschen?",
+    "deleteConfirm": "Agent „{{name}}“ löschen?",
     "needComputerTitle": "Auswahlcomputer",
-    "permissionProvider": "Follow-Provider",
-    "permissionModeHint": "Tool-Zulassungen folgen der nativen Codex / OpenCode-Richtlinie: Von Providern erlaubte Befehle laufen direkt, und eine Aufgabe fragt nur, wenn der Anbieter dies tut.",
+    "permissionProvider": "Folgt globalem Freigabemodus",
+    "permissionModeHint": "Codex, OpenCode und Antigravity folgen dem globalen Freigabemodus in der oberen Leiste bzw. den Einstellungen; bestätigungspflichtige Aktionen erscheinen direkt in der Aufgabe.",
     "softwareLockedHint": "Nach dem Erstellen nicht änderbar; für eine andere Software einen neuen Agent anlegen.",
     "unsaved": "Ungespeicherte Änderungen"
   },
@@ -683,6 +736,8 @@
     "supportedList": "Unterstützte Codierwerkzeuge",
     "codexDesc": "Lokaler Coding Agent von OpenAI",
     "openCodeDesc": "Open-Source-Local-Coding-Agent mit mitgelieferter Laufzeit",
+    "antigravityDesc": "Lokaler Coding Agent von Google DeepMind (Antigravity CLI)",
+    "piDesc": "Leichtgewichtiger Open-Source-Terminal-Coding-Agent (Pi CLI)",
     "columns": {
       "tool": "Kodierungswerkzeug",
       "status": "Status/Verbindung",
@@ -730,6 +785,20 @@
         "health": "Dienstzustand von OpenCode prüfen",
         "authentication": "Provider-Verbindungen prüfen",
         "models": "Verfügbare Modelle lesen"
+      },
+      "antigravity": {
+        "executable": "Antigravity-CLI-Programmdatei suchen",
+        "version": "Antigravity-Version lesen",
+        "server": "Antigravity-ACP-Laufzeit prüfen",
+        "authentication": "Antigravity-Anmeldung prüfen",
+        "models": "Verfügbare Modelle lesen"
+      },
+      "pi": {
+        "executable": "Pi-Programmdatei suchen",
+        "version": "Pi-Version lesen",
+        "server": "Pi-RPC-Laufzeit prüfen",
+        "authentication": "Modellanbieter-Zugangsdaten prüfen",
+        "models": "Verfügbare Modelle lesen"
       }
     },
     "runtimeTitle": "Laufzeiten der Programmierwerkzeuge",
@@ -749,6 +818,9 @@
     "executableUnavailable": "Diese Laufzeit unterstützt keinen eigenen Programmdateipfad."
   },
   "issues": {
+    "waitingApproval": "Wartet auf Freigabe",
+    "toolArgs": "Parameter",
+    "toolOutput": "Ergebnis",
     "draftAttachmentsLimit": "Das Bildbudget für Entwürfe ist voll. Entferne ungesendete Bilder aus anderen Sitzungen und versuche es erneut.",
     "noPendingApprovals": "Keine ausstehenden Genehmigungen",
     "summaryMissing": "Der Agent hat keine öffentliche Zusammenfassung veröffentlicht. Öffne die Sitzung, um das Ergebnis zu prüfen.",
@@ -761,11 +833,11 @@
     "titleField": "Titel",
     "editTitle": "Aufgabentitel bearbeiten",
     "descriptionField": "Beschreibung",
-    "createWorktree": "Git worktree hint",
-    "worktreeDesc": "Bei der Überprüfung werden Agenten aufgefordert, einen dedizierten Git-Worktree zu erstellen, bevor sie das Repo berühren und seinen Pfad in einem Kommentar melden.",
-    "worktreeHint": "Project hat ein Git-Code-Verzeichnis; worktree hint ist verfügbar",
+    "createWorktree": "Isolierten Git-Branch (Worktree) verwenden",
+    "worktreeDesc": "Erstellt automatisch einen eigenen Git-Worktree-Branch für diese Aufgabe, damit parallele Änderungen kollisionsfrei bleiben und später zusammengeführt werden können.",
+    "worktreeHint": "Git-Repository erkannt – isolierter Worktree-Branch verfügbar",
     "worktreeDisabledHint": "Binden Sie mindestens ein Git-Code-Verzeichnis, um dies zu ermöglichen",
-    "worktreeEnabled": "Git Worktree Hinweis aktiviert",
+    "worktreeEnabled": "Isolierter Git-Branch",
     "count": "{{count}} Aufgaben",
     "listLabel": "Aufgabenliste",
     "noIssues": "Noch keine Aufgaben",

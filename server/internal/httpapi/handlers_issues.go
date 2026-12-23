@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 
 func (a *API) listIssues(c *gin.Context) {
 	query := c.Request.URL.Query()
-	if query.Has("limit") || query.Has("offset") || query.Has("search") || query.Has("status") {
+	if query.Has("limit") || query.Has("offset") || query.Has("search") || query.Has("status") || strings.TrimSpace(c.Query("cursor")) != "" {
 		q, err := issueListQuery(c)
 		if err != nil {
 			respondError(c, err)
@@ -85,11 +86,17 @@ func (a *API) updateIssue(c *gin.Context) {
 	if !bindJSON(c, &request) {
 		return
 	}
+	if request.Title != nil && strings.TrimSpace(*request.Title) == "" {
+		respondError(c, domain.Invalid("任务标题不能为空"))
+		return
+	}
 	if request.Status != nil && !validIssueStatus(*request.Status) {
 		respondError(c, domain.Invalid("不支持的任务状态"))
 		return
 	}
-	item, err := a.store.UpdateIssue(c.Request.Context(), authenticatedUser(c).ID, c.Param("issue_id"), request.ExpectedVersion, func(issue *domain.Issue) {
+	userID := authenticatedUser(c).ID
+	issueID := c.Param("issue_id")
+	item, err := a.store.UpdateIssue(c.Request.Context(), userID, issueID, request.ExpectedVersion, func(issue *domain.Issue) {
 		if request.Title != nil {
 			issue.Title = strings.TrimSpace(*request.Title)
 			issue.TitleEdited = true
@@ -105,7 +112,35 @@ func (a *API) updateIssue(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
+	if item.Status == domain.IssueResolved || item.Status == domain.IssueClosed {
+		if ops, ok := a.runtime.(gitWorkspaceOps); ok && ops != nil {
+			if !a.issueHasActiveRuns(c.Request.Context(), userID, item.ID) {
+				_ = ops.CleanupIssueWorktrees(c.Request.Context(), item.ID)
+			}
+		}
+	}
 	respond(c, http.StatusOK, item, item.Version)
+}
+
+func (a *API) issueHasActiveRuns(ctx context.Context, userID, issueID string) bool {
+	cursor := ""
+	for {
+		runPage, err := a.store.ListRunsByIssuePage(ctx, userID, issueID, cursor, 200)
+		if err != nil {
+			// Conservatively assume active runs exist if listing fails so we do
+			// not remove a worktree out from under a running agent.
+			return true
+		}
+		for _, r := range runPage.Items {
+			if !domain.IsRunTerminal(r.Status) {
+				return true
+			}
+		}
+		if runPage.NextCursor == "" || len(runPage.Items) == 0 {
+			return false
+		}
+		cursor = runPage.NextCursor
+	}
 }
 
 func validIssueStatus(status string) bool {
@@ -122,9 +157,13 @@ func (a *API) deleteIssue(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := a.store.DeleteIssue(c.Request.Context(), authenticatedUser(c).ID, c.Param("issue_id"), expectedVersion); err != nil {
+	issueID := c.Param("issue_id")
+	if err := a.store.DeleteIssue(c.Request.Context(), authenticatedUser(c).ID, issueID, expectedVersion); err != nil {
 		respondError(c, err)
 		return
+	}
+	if ops, ok := a.runtime.(gitWorkspaceOps); ok && ops != nil {
+		_ = ops.CleanupIssueWorktrees(c.Request.Context(), issueID)
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -148,6 +187,7 @@ func (a *API) createIssueComment(c *gin.Context) {
 		Body              string                      `json:"body"`
 		MentionedAgentIDs []string                    `json:"mentioned_agent_ids"`
 		WorkItems         []nodeprotocol.WorkPlanItem `json:"work_items"`
+		PlanMode          bool                        `json:"plan_mode"`
 		AuthorKind        string                      `json:"author_kind"`
 		AuthorAgentID     string                      `json:"author_agent_id"`
 		RunID             string                      `json:"run_id"`
@@ -172,11 +212,13 @@ func (a *API) createIssueComment(c *gin.Context) {
 		respondError(c, domain.Invalid("普通评论只能 @ 一个 Agent；多份工作请使用工作分配，不能同时提交两种激活方式"))
 		return
 	}
+	hasActivations := len(request.MentionedAgentIDs) > 0 || len(request.WorkItems) > 0
 	comment := domain.IssueComment{
 		IssueID:      c.Param("issue_id"),
 		AuthorKind:   domain.IssueCommentAuthorUser,
 		AuthorUserID: authenticatedUser(c).ID,
 		Body:         body,
+		PlanMode:     request.PlanMode && hasActivations,
 	}
 	var item domain.IssueComment
 	var err error
@@ -190,7 +232,7 @@ func (a *API) createIssueComment(c *gin.Context) {
 		return
 	}
 	// 通知 scheduler 消费 mentions 激活 Agent。
-	if (len(request.MentionedAgentIDs) > 0 || len(request.WorkItems) > 0) && a.runtime != nil {
+	if hasActivations && a.runtime != nil {
 		a.runtime.NotifyIssueActivation(c.Param("issue_id"))
 		// A running dispatcher can materialize conversations before the response;
 		// API-only tests may provide just the durable notification capability.
@@ -295,10 +337,24 @@ func (a *API) resumeIssueAgentInstance(c *gin.Context) {
 	if !bindJSON(c, &request) {
 		return
 	}
+	userID := authenticatedUser(c).ID
+	issueID := c.Param("issue_id")
+	instanceID := c.Param("instance_id")
+	if resumer, ok := a.store.(interface {
+		ResumeIssueAgentInstance(context.Context, string, string, string, int64) (domain.IssueAgentInstance, error)
+	}); ok {
+		item, err := resumer.ResumeIssueAgentInstance(c.Request.Context(), userID, issueID, instanceID, request.ExpectedVersion)
+		if err != nil {
+			respondError(c, err)
+			return
+		}
+		respond(c, http.StatusOK, item, item.Version)
+		return
+	}
 	if !a.requireIssueAgentInstancePath(c) {
 		return
 	}
-	item, err := a.store.UpdateIssueAgentInstance(c.Request.Context(), authenticatedUser(c).ID, c.Param("instance_id"), request.ExpectedVersion, func(instance *domain.IssueAgentInstance) {
+	item, err := a.store.UpdateIssueAgentInstance(c.Request.Context(), userID, instanceID, request.ExpectedVersion, func(instance *domain.IssueAgentInstance) {
 		instance.Status = domain.AgentInstanceIdle
 	})
 	if err != nil {

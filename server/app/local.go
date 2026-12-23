@@ -23,6 +23,7 @@ import (
 	"github.com/teamva-ai/teamva/node/mcpmanager"
 	"github.com/teamva-ai/teamva/server/internal/dispatch"
 	"github.com/teamva-ai/teamva/server/internal/httpapi"
+	"github.com/teamva-ai/teamva/server/internal/relay"
 	"github.com/teamva-ai/teamva/server/internal/store"
 	"github.com/gofrs/flock"
 )
@@ -69,6 +70,7 @@ type Local struct {
 	closeDone  chan struct{}
 	closeErr   error
 	mcp        *mcpmanager.Manager
+	relay      *relay.Manager
 }
 
 func StartLocal(ctx context.Context, config LocalConfig) (_ *Local, returnErr error) {
@@ -197,10 +199,14 @@ func StartLocal(ctx context.Context, config LocalConfig) (_ *Local, returnErr er
 	if err != nil {
 		return nil, err
 	}
-	if configuredPort == "0" && networkConfig.Port != 0 {
+	autoPort := configuredPort == "0"
+	if autoPort && networkConfig.Port != 0 {
 		configuredPort = strconv.Itoa(networkConfig.Port)
 	}
 	listener, err = net.Listen("tcp", net.JoinHostPort(configuredHost, configuredPort))
+	if err != nil && autoPort && configuredPort != "0" {
+		listener, err = net.Listen("tcp", net.JoinHostPort(configuredHost, "0"))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("listen on local API address: %w", err)
 	}
@@ -263,14 +269,29 @@ func StartLocal(ctx context.Context, config LocalConfig) (_ *Local, returnErr er
 		}
 		runtime = localDispatcher
 	}
+	relaySecret, err := randomBootstrapNonce()
+	if err != nil {
+		return nil, fmt.Errorf("generate internal relay secret: %w", err)
+	}
+	relayManager, err := relay.NewManager(filepath.Join(config.DataDir, "relay.json"), origin, relaySecret)
+	if err != nil {
+		return nil, fmt.Errorf("start e2e relay manager: %w", err)
+	}
+	defer func() {
+		if !started && relayManager != nil {
+			relayManager.Close()
+		}
+	}()
 	router := httpapi.NewLocal(repository, runtime, config.Version, httpapi.Options{
 		AllowedOrigins:      []string{origin},
 		WebOrigin:           origin,
 		LifecycleContext:    ctx,
 		LocalUserID:         user.ID,
 		LocalBootstrapNonce: config.BootstrapNonce,
+		RelayInternalSecret: relaySecret,
 		ExternalAccess:      true, // only the separate password gate admits remote peers
 		NetworkAccess:       network,
+		Relay:               relayManager,
 		MCP:                 mcp,
 		Capabilities: httpapi.RuntimeCapabilities{
 			Mode: "local",
@@ -325,7 +346,7 @@ func StartLocal(ctx context.Context, config LocalConfig) (_ *Local, returnErr er
 	local := &Local{
 		repository: repository, dispatcher: localDispatcher, server: server, listener: listener, network: network,
 		dataLock: dataLock, endpoint: endpoint, serveErr: make(chan error, 1), closeDone: make(chan struct{}),
-		mcp: mcp,
+		mcp: mcp, relay: relayManager,
 	}
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -470,6 +491,9 @@ func (a *Local) Close(ctx context.Context) error {
 }
 
 func (a *Local) finishClose() {
+	if a.relay != nil {
+		a.relay.Close()
+	}
 	if a.network != nil {
 		a.network.Close()
 	}

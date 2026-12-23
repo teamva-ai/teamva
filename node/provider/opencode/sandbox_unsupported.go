@@ -12,6 +12,8 @@ import (
 // Teamva does not wrap the CLI in an OS write sandbox on these platforms.
 // Runtime config is still prepared for IPC/temp isolation, but process
 // permissions are left to OpenCode and the operating system.
+func platformSandboxEnforced() bool { return false }
+
 func platformSandboxAvailable() error { return nil }
 
 func platformSandboxCommand(_ string, executable string, args ...string) (*exec.Cmd, error) {

@@ -21,7 +21,7 @@ type Health interface {
 type IdentitySession interface {
 	CreateLocalSession(context.Context, string, time.Duration, domain.SessionMeta) (domain.User, domain.Session, error)
 	GetUserPreferences(context.Context, string) (domain.UserPreferences, error)
-	UpdateUserPreferences(context.Context, string, int64, string, string, bool, bool, *domain.Appearance) (domain.UserPreferences, error)
+	UpdateUserPreferences(context.Context, string, int64, string, string, bool, bool, *domain.Appearance, ...string) (domain.UserPreferences, error)
 	HMACValue(string) string
 	AuthenticateSession(context.Context, string, time.Duration, time.Duration, time.Duration) (domain.SessionAuthentication, error)
 	RevokeSession(context.Context, string) error
@@ -106,6 +106,10 @@ type IssueComment interface {
 	ListIssueCommentMentions(context.Context, string, string) ([]domain.IssueCommentMention, error)
 	ConsumeIssueCommentMention(context.Context, string, string, string) error
 	ListIssueCommentRevisions(context.Context, string, string) ([]domain.IssueCommentRevision, error)
+	SetIssueRollbackNotice(context.Context, string, string) error
+	GetIssueRollbackNotice(context.Context, string) (string, error)
+	SetCommentPlanMode(context.Context, string, bool) error
+	GetCommentPlanMode(context.Context, string) (bool, error)
 }
 
 type RunEvent interface {
@@ -243,6 +247,7 @@ type CoreLocalRepository interface {
 // RunScope identifies the durable owner and execution scope of a run.
 type RunScope struct {
 	AssistantSessionID string
+	AssistantScope     string
 	UserID             string
 	ComputerID         string
 	IssueID            string

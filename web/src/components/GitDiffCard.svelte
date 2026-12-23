@@ -6,9 +6,10 @@
     type Virtualizer
   } from "@pierre/diffs";
   import type { WorkerPoolManager } from "@pierre/diffs/worker";
+  import { onDestroy } from "svelte";
   import {
-    AlertTriangle, ArrowRight, FileCode2, FileImage, GitCommitHorizontal,
-    LoaderCircle, Maximize2, RefreshCw, ShieldAlert
+    AlertTriangle, ArrowRight, Check, Copy, FileCode2, FileImage, GitCommitHorizontal,
+    LoaderCircle, Maximize2, Minimize2, RefreshCw, ShieldAlert
   } from "lucide-svelte";
   import ErrorNotice from "./ErrorNotice.svelte";
   import GitFileDiffRenderer from "./GitFileDiffRenderer.svelte";
@@ -24,6 +25,7 @@
 
   let {
     projectId,
+    issueId = "",
     snapshotId,
     target,
     layout,
@@ -33,6 +35,7 @@
     onSnapshotError
   }: {
     projectId: string;
+    issueId?: string;
     snapshotId: string;
     target: GitDiffTarget;
     layout: GitDiffLayout;
@@ -43,6 +46,11 @@
   } = $props();
 
   let contextLines = $state(3);
+  let copiedPath = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
   let allowLarge = $state(false);
   let confirmedLarge = $state(false);
   let pierreError = $state<unknown>();
@@ -66,11 +74,13 @@
     // It must be safe to read options in that transient unselected state.
     const requestedTarget = target;
     const requestedProjectId = projectId;
+    const requestedIssueId = issueId;
     const requestedContext = contextLines;
     const requestedAllowLarge = allowLarge;
     return {
       queryKey: requestedTarget ? gitDiffQueryKey({
         projectId: requestedProjectId,
+        issueId: requestedIssueId,
         snapshotId,
         repositoryId: requestedTarget.repository.id,
         repositoryGeneration: requestedTarget.repository.generation,
@@ -79,7 +89,7 @@
         pathToken: requestedTarget.change.path.token,
         context: requestedContext,
         allowLarge: requestedAllowLarge
-      }) : ["git", "diff", requestedProjectId, "unselected"],
+      }) : ["git", "diff", requestedProjectId, requestedIssueId, "unselected"],
       enabled: Boolean(requestedTarget),
       queryFn: ({ signal }) => {
         if (!requestedTarget) throw new DOMException("Diff target superseded", "AbortError");
@@ -89,6 +99,7 @@
           changeId: requestedTarget.change.id,
           context: requestedContext,
           allowLarge: requestedAllowLarge,
+          issueId: requestedIssueId || undefined,
           signal
         });
       },
@@ -156,12 +167,36 @@
   function oldPathLabel(): string {
     return safeGitPathDisplay(diff?.old_path?.display || target.change.old_path?.display || "");
   }
+
+  async function copyFilePath() {
+    const text = pathLabel();
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      copiedPath = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copiedPath = false;
+      }, 1_500);
+    } catch {
+      // Ignore clipboard permission errors.
+    }
+  }
 </script>
 
 <article class="overflow-hidden rounded-md border border-border bg-surface" data-diff-change-id={target.change.id} data-diff-target-key={targetKey}>
   <header class="flex min-h-11 items-center gap-2 border-b border-border bg-surface-subtle px-3">
     <FileCode2 size={14} class="shrink-0 text-muted" />
     <strong class="min-w-0 flex-1 truncate font-mono text-xs" title={pathLabel()}>{pathLabel()}</strong>
+    <button
+      type="button"
+      class="inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-muted transition-colors hover:bg-surface-hover hover:text-text"
+      aria-label={copiedPath ? t("common.copied") : t("settings.networkAccessCopy")}
+      title={copiedPath ? t("common.copied") : pathLabel()}
+      onclick={() => void copyFilePath()}
+    >
+      {#if copiedPath}<Check size={12} class="text-success" />{:else}<Copy size={12} />{/if}
+    </button>
     {#if oldPathLabel() && oldPathLabel() !== pathLabel()}
       <span class="hidden min-w-0 items-center gap-1 text-[10px] text-muted lg:flex" title={`${oldPathLabel()} → ${pathLabel()}`}>
         <span class="max-w-[180px] truncate">{oldPathLabel()}</span><ArrowRight size={10} />
@@ -171,14 +206,15 @@
       <span class="shrink-0 text-[10px] tabular-nums text-muted">{target.change.similarity}%</span>
     {/if}
     <span class="shrink-0 tabular-nums text-[10px]"><span class="text-success">+{diff?.stats.additions ?? target.change.additions ?? 0}</span> <span class="text-danger">−{diff?.stats.deletions ?? target.change.deletions ?? 0}</span></span>
-    {#if diff?.patch && contextLines < 20 && !needsConfirmation && !isBinary && !isSubmodule && !isConflict}
+    {#if diff?.patch && !needsConfirmation && !isBinary && !isSubmodule && !isConflict}
       <Button
         type="button"
         controlSize="sm" class="shrink-0"
+        aria-pressed={contextLines === 20}
         title={t("changes.expandContextDesc")}
-        onclick={() => (contextLines = 20)}
+        onclick={() => (contextLines = contextLines === 20 ? 3 : 20)}
       >
-        <Maximize2 size={11} />{t("changes.expandContext")}
+        {#if contextLines === 20}<Minimize2 size={11} />3{:else}<Maximize2 size={11} />{t("changes.expandContext")}{/if}
       </Button>
     {/if}
   </header>

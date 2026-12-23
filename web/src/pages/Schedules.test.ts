@@ -535,7 +535,7 @@ describe("Schedules project workspace", () => {
     expect(date).toHaveValue("");
     const local = "2040-12-31T09:30";
     const zone = form.getByLabelText(t("schedules.timezone"));
-    expect(zone).toHaveAttribute("list");
+    expect(zone).toHaveAttribute("aria-controls");
     await fireEvent.input(zone, { target: { value: "Asia/Tokyo" } });
     await fireEvent.input(date, { target: { value: local } });
     await fireEvent.input(form.getByLabelText(t("schedules.prompt")), { target: { value: "Review once" } });

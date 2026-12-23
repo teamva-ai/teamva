@@ -22,11 +22,62 @@ import (
 
 const desktopUpdateBaseURL = "https://teamva.dev/downloads/desktop"
 
-func desktopUpdateAssetForArch(arch string) string {
-	if arch == "arm64" {
-		return "teamva-desktop-darwin-arm64.zip"
+func desktopUpdateAssetForPlatform(goos, arch string) string {
+	switch goos {
+	case "windows":
+		if arch == "arm64" {
+			return "teamva-desktop-windows-arm64.zip"
+		}
+		return "teamva-desktop-windows-x64.zip"
+	case "linux":
+		if arch == "arm64" {
+			return "teamva-desktop-linux-arm64.AppImage"
+		}
+		return "teamva-desktop-linux-x64.AppImage"
+	default:
+		if arch == "arm64" {
+			return "teamva-desktop-darwin-arm64.zip"
+		}
+		return "teamva-desktop-darwin-x64.zip"
 	}
-	return "teamva-desktop-darwin-x64.zip"
+}
+
+func desktopUpdateAssetForArch(arch string) string {
+	return desktopUpdateAssetForPlatform(goruntime.GOOS, arch)
+}
+
+func desktopUpdateAssetCandidates(goos, arch, version string) []string {
+	primary := desktopUpdateAssetForPlatform(goos, arch)
+	candidates := []string{primary}
+	cleanVersion := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if cleanVersion == "" {
+		return candidates
+	}
+	var versioned string
+	switch goos {
+	case "windows":
+		if arch == "arm64" {
+			versioned = fmt.Sprintf("Teamva-%s-windows-arm64.zip", cleanVersion)
+		} else {
+			versioned = fmt.Sprintf("Teamva-%s-windows-x64.zip", cleanVersion)
+		}
+	case "linux":
+		if arch == "arm64" {
+			versioned = fmt.Sprintf("Teamva-%s-linux-arm64.AppImage", cleanVersion)
+		} else {
+			versioned = fmt.Sprintf("Teamva-%s-linux-x86_64.AppImage", cleanVersion)
+		}
+	default:
+		if arch == "arm64" {
+			versioned = fmt.Sprintf("Teamva-%s-darwin-arm64.zip", cleanVersion)
+		} else {
+			versioned = fmt.Sprintf("Teamva-%s-darwin-x64.zip", cleanVersion)
+		}
+	}
+	if versioned != "" && versioned != primary {
+		candidates = append(candidates, versioned)
+	}
+	return candidates
 }
 
 type desktopRelease struct {
@@ -36,6 +87,17 @@ type desktopRelease struct {
 	AssetName      string
 	Checksum       string
 	BaseURL        string
+}
+
+func desktopUpdateFileFilter(assetName string) runtime.FileFilter {
+	switch strings.ToLower(filepath.Ext(assetName)) {
+	case ".appimage":
+		return runtime.FileFilter{DisplayName: "AppImage (*.AppImage)", Pattern: "*.AppImage"}
+	case ".exe":
+		return runtime.FileFilter{DisplayName: "Windows 安装包 (*.exe)", Pattern: "*.exe"}
+	default:
+		return runtime.FileFilter{DisplayName: "ZIP 压缩包 (*.zip)", Pattern: "*.zip"}
+	}
 }
 
 func (a *desktopApp) checkForUpdates() {
@@ -76,7 +138,7 @@ func (a *desktopApp) runUpdateCheck(wailsContext context.Context) {
 	}
 	destination, err := runtime.SaveFileDialog(wailsContext, runtime.SaveDialogOptions{
 		Title: "保存 Teamva 更新", DefaultFilename: release.AssetName,
-		Filters: []runtime.FileFilter{{DisplayName: "ZIP 压缩包 (*.zip)", Pattern: "*.zip"}},
+		Filters: []runtime.FileFilter{desktopUpdateFileFilter(release.AssetName)},
 	})
 	if err != nil {
 		a.showUpdateError(wailsContext, err)
@@ -130,15 +192,29 @@ func checkDesktopUpdate(
 	if !release.Available {
 		return release, nil
 	}
-	manifest, err := downloadDesktopAsset(ctx, client, baseURL+"/SHA256SUMS", 1<<20)
-	if err != nil {
-		return desktopRelease{}, fmt.Errorf("下载桌面更新校验清单失败: %w", err)
+	candidates := desktopUpdateAssetCandidates(goruntime.GOOS, goruntime.GOARCH, latestVersion)
+	var manifestErr error
+	var matchErr error
+	for _, manifestName := range []string{"SHA256SUMS", "sha256.txt"} {
+		manifest, err := downloadDesktopAsset(ctx, client, baseURL+"/"+manifestName, 1<<20)
+		if err != nil {
+			if manifestErr == nil {
+				manifestErr = err
+			}
+			continue
+		}
+		assetName, checksum, err := desktopChecksumMatch(string(manifest), candidates)
+		if err == nil {
+			release.AssetName = assetName
+			release.Checksum = checksum
+			return release, nil
+		}
+		matchErr = err
 	}
-	release.Checksum, err = desktopChecksum(string(manifest), release.AssetName)
-	if err != nil {
-		return desktopRelease{}, err
+	if matchErr != nil {
+		return desktopRelease{}, matchErr
 	}
-	return release, nil
+	return desktopRelease{}, fmt.Errorf("下载桌面更新校验清单失败: %w", manifestErr)
 }
 
 func downloadDesktopUpdate(
@@ -158,8 +234,8 @@ func downloadDesktopUpdate(
 	if destination == "" {
 		return "", errors.New("桌面更新保存路径不能为空")
 	}
-	if !strings.EqualFold(filepath.Ext(destination), ".zip") {
-		destination += ".zip"
+	if expectedExt := filepath.Ext(release.AssetName); expectedExt != "" && !strings.EqualFold(filepath.Ext(destination), expectedExt) {
+		destination += expectedExt
 	}
 	parent := filepath.Dir(destination)
 	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
@@ -179,7 +255,11 @@ func downloadDesktopUpdate(
 			_ = os.Remove(temporaryPath)
 		}
 	}()
-	if err := temporary.Chmod(0o600); err != nil {
+	fileMode := os.FileMode(0o600)
+	if strings.EqualFold(filepath.Ext(destination), ".AppImage") {
+		fileMode = 0o755
+	}
+	if err := temporary.Chmod(fileMode); err != nil {
 		return "", err
 	}
 	response, err := requestDesktopAsset(ctx, desktopUpdateClient(client), baseURL+"/"+release.AssetName)
@@ -213,14 +293,30 @@ func downloadDesktopUpdate(
 	return destination, nil
 }
 
+func defaultDesktopUpdateTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport := base.Clone()
+		transport.ResponseHeaderTimeout = 30 * time.Second
+		return transport
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+}
+
 func desktopUpdateClient(client *http.Client) *http.Client {
 	if client == nil {
-		client = &http.Client{Timeout: 90 * time.Second}
+		// Rely on the caller's context deadline for overall download duration
+		// (e.g. 5 minutes for 500 MiB archives) while bounding header wait time.
+		client = &http.Client{
+			Transport: defaultDesktopUpdateTransport(),
+		}
 	}
 	clone := *client
 	previousRedirect := client.CheckRedirect
 	clone.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-		if _, err := normalizeDesktopUpdateURL(request.URL.String()); err != nil {
+		if err := validateDesktopUpdateRedirect(request.URL, via); err != nil {
 			return err
 		}
 		if previousRedirect != nil {
@@ -232,6 +328,39 @@ func desktopUpdateClient(client *http.Client) *http.Client {
 		return nil
 	}
 	return &clone
+}
+
+func validateDesktopUpdateRedirect(target *url.URL, via []*http.Request) error {
+	if target == nil || target.Host == "" || target.User != nil {
+		return errors.New("桌面更新地址无效")
+	}
+	if !strings.EqualFold(target.Scheme, "https") && !strings.EqualFold(target.Scheme, "http") {
+		return errors.New("桌面更新地址无效")
+	}
+	if target.Fragment != "" {
+		return errors.New("桌面更新地址不能包含片段")
+	}
+	if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(target.Scheme, "https") {
+		return errors.New("桌面更新地址必须使用 HTTPS")
+	}
+	for _, prev := range via {
+		if prev.URL != nil && strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(target.Scheme, "https") {
+			return errors.New("桌面更新地址必须使用 HTTPS")
+		}
+	}
+	if strings.EqualFold(target.Scheme, "http") {
+		host := target.Hostname()
+		if host != "localhost" {
+			address := net.ParseIP(host)
+			if address == nil || !address.IsLoopback() {
+				return errors.New("桌面更新地址必须使用 HTTPS")
+			}
+		}
+		if target.RawQuery != "" {
+			return errors.New("桌面更新地址不能包含查询参数或片段")
+		}
+	}
+	return nil
 }
 
 func normalizeDesktopUpdateURL(raw string) (string, error) {
@@ -287,6 +416,19 @@ func requestDesktopAsset(ctx context.Context, client *http.Client, address strin
 		return nil, errors.New("桌面更新制品尚未发布（更新地址返回了网页）")
 	}
 	return response, nil
+}
+
+func desktopChecksumMatch(manifest string, candidates []string) (string, string, error) {
+	for _, candidate := range candidates {
+		if checksum, err := desktopChecksum(manifest, candidate); err == nil {
+			return candidate, checksum, nil
+		}
+	}
+	primary := ""
+	if len(candidates) > 0 {
+		primary = candidates[0]
+	}
+	return "", "", fmt.Errorf("桌面更新校验清单中没有 %s", primary)
 }
 
 func desktopChecksum(manifest, asset string) (string, error) {

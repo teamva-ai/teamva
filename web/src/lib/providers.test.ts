@@ -10,6 +10,7 @@ describe("Provider source discovery and semantic events", () => {
   it("discovers manifests without a frontend provider list", () => {
     expect(providerDefinition("codex")?.display_name).toBe("Codex");
     expect(providerDefinition("opencode")?.display_name).toBe("OpenCode");
+    expect(providerDefinition("pi")?.display_name).toBe("Pi");
     expect(new Set(providerDefinitions.map((item) => item.id)).size).toBe(providerDefinitions.length);
     expect(viewsForPayload({ provider_id: "futurecli" })).toHaveLength(0);
   });

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teamva-ai/teamva/server/internal/domain"
+	"github.com/teamva-ai/teamva/server/internal/relay"
 	"github.com/teamva-ai/teamva/server/internal/store"
 	"github.com/gin-gonic/gin"
 )
@@ -23,6 +24,8 @@ type API struct {
 	webOrigin           string
 	externalAccess      bool
 	networkAccess       NetworkAccessController
+	relay               RelayController
+	relayInternalSecret string
 	localUserID         string
 	localBootstrap      string
 	localBootstrapUntil time.Time
@@ -42,10 +45,12 @@ type Options struct {
 	// shell to obtain a normal HttpOnly browser session.
 	LocalUserID         string
 	LocalBootstrapNonce string
+	RelayInternalSecret string
 	// ExternalAccess permits same-origin requests from non-loopback peers. The
 	// listener wrapper has already required a password for those peers.
 	ExternalAccess bool
 	NetworkAccess  NetworkAccessController
+	Relay          RelayController
 	Capabilities   RuntimeCapabilities
 	MCP            MCPManager
 }
@@ -80,6 +85,13 @@ func NewLocal(repository store.CoreLocalRepository, runtime Runtime, version str
 	return buildRouter(repository, runtime, version, true, options)
 }
 
+func (a *API) lifecycleDone() <-chan struct{} {
+	if a.lifecycleContext == nil {
+		return nil
+	}
+	return a.lifecycleContext.Done()
+}
+
 func buildRouter(
 	repository store.CoreLocalRepository,
 	runtime Runtime,
@@ -101,6 +113,8 @@ func buildRouter(
 	api := &API{
 		store: repository, runtime: runtime, version: version,
 		networkAccess:       options.NetworkAccess,
+		relay:               options.Relay,
+		relayInternalSecret: options.RelayInternalSecret,
 		lifecycleContext:    lifecycleContext,
 		allowedOrigins:      allowedOrigins,
 		cookieSecure:        options.CookieSecure,
@@ -113,7 +127,7 @@ func buildRouter(
 		mcp:                 options.MCP,
 	}
 	router := gin.New()
-	router.Use(gin.Recovery(), requestContext(), api.cors())
+	router.Use(gin.Recovery(), api.relayInternalAuth(), requestContext(), api.cors())
 	if err := router.SetTrustedProxies(nil); err != nil {
 		panic(err)
 	}
@@ -160,6 +174,8 @@ func buildRouter(
 	protected.GET("/system/capabilities", api.getRuntimeCapabilities)
 	protected.GET("/system/network-access", api.getNetworkAccess)
 	protected.PUT("/system/network-access", api.updateNetworkAccess)
+	protected.GET("/system/relay", api.getRelayConfig)
+	protected.PUT("/system/relay", api.updateRelayConfig)
 	protected.GET("/system/programming-tools", api.listProgrammingToolExecutables)
 	protected.PUT("/system/programming-tools/:provider", api.updateProgrammingToolExecutable)
 	protected.GET("/system/programming-tools/:provider/model-providers", api.getModelProviderSettings)
@@ -203,11 +219,19 @@ func buildRouter(
 	protected.DELETE("/projects/:project_id/resources/:resource_id", api.deleteResource)
 	protected.POST("/projects/:project_id/resources/:resource_id/validate", api.validateResource)
 	protected.POST("/projects/:project_id/resources/:resource_id/open", api.openResource)
+	protected.GET("/projects/:project_id/files/search", api.searchProjectFiles)
+	protected.GET("/projects/:project_id/resources/:resource_id/files/tree", api.listResourceFiles)
+	protected.GET("/projects/:project_id/resources/:resource_id/files/content", api.serveResourceFile)
 	protected.GET("/projects/:project_id/git/repositories", api.listGitRepositories)
 	protected.GET("/projects/:project_id/git/repositories/:repository_id/changes", api.listGitChanges)
 	protected.GET("/projects/:project_id/git/repositories/:repository_id/changes/:change_id/diff", api.getGitDiff)
 	protected.POST("/projects/:project_id/git/refresh", api.refreshGit)
 	protected.GET("/projects/:project_id/git/events", api.streamGitEvents)
+	protected.GET("/projects/:project_id/git/worktrees", api.listProjectGitWorktrees)
+	protected.GET("/projects/:project_id/git/worktree-status", api.getGitWorktreeStatus)
+	protected.POST("/projects/:project_id/git/commit", api.commitGitChanges)
+	protected.POST("/projects/:project_id/git/merge-worktree", api.mergeIssueWorktree)
+	protected.POST("/projects/:project_id/git/create-pr", api.createGitPullRequest)
 
 	protected.GET("/computers/:computer_id/agents", api.listAgents)
 	protected.POST("/computers/:computer_id/agents", api.createAgent)
@@ -248,6 +272,8 @@ func buildRouter(
 	protected.GET("/runs/:run_id/events", api.listRunEvents)
 	protected.GET("/runs/:run_id/events/stream", api.streamRunEvents)
 	protected.GET("/runs/:run_id/git/changes", api.getRunGitChanges)
+	protected.GET("/runs/:run_id/checkpoint", api.getRunCheckpoint)
+	protected.POST("/runs/:run_id/checkpoint/rollback", api.rollbackRunCheckpoint)
 	protected.POST("/runs/:run_id/stop", api.stopRun)
 	protected.POST("/runs/:run_id/steer", api.steerRun)
 	protected.POST("/goals/:goal_id/pause", api.pauseIssueAgentGoal)
@@ -297,6 +323,21 @@ func buildRouter(
 	protected.POST("/scheduled-tasks/preview", api.previewSchedule)
 
 	return router
+}
+
+func (a *API) relayInternalAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		provided := c.GetHeader(relay.InternalHeader)
+		// Strip on every incoming request so external callers can never smuggle it.
+		c.Request.Header.Del(relay.InternalHeader)
+		if a.relayInternalSecret != "" &&
+			IsLoopbackRemote(c.Request.RemoteAddr) &&
+			len(provided) == len(a.relayInternalSecret) &&
+			subtle.ConstantTimeCompare([]byte(provided), []byte(a.relayInternalSecret)) == 1 {
+			c.Request = MarkRemoteAccess(c.Request)
+		}
+		c.Next()
+	}
 }
 
 func (a *API) desktopBootstrap(c *gin.Context) {

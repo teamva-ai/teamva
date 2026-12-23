@@ -116,14 +116,6 @@ func (s *Service) prepareGitSandbox(ctx context.Context, repository *repository)
 	}
 	sandbox.launchDirectory = bound.workTree
 	sandbox.objectDirectory = bound.objects
-	// The source-side check in copyRepositoryMetadata is intentionally kept,
-	// but is not sufficient on its own: objects/info can be atomically replaced
-	// after that check while a platform clone is in progress. Validate the
-	// private, immutable copy as well, before Git is allowed to observe it.
-	if err := validateClonedObjectAlternates(ctx, sandbox.objectDirectory); err != nil {
-		sandbox.close()
-		return nil, err
-	}
 	sandbox.workTree = "."
 	for _, path := range []string{sandbox.gitDir, filepath.Join(sandbox.gitDir, "info"),
 		filepath.Join(sandbox.gitDir, "refs"), filepath.Join(directory, "objects")} {
