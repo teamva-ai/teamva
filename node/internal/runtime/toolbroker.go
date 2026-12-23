@@ -28,12 +28,13 @@ type ToolCaller interface {
 // 工具作用域（user/computer/issue/instance/run）由 server 依据当前 Run
 // 自动绑定；node 侧透传 Run/Issue/Instance 标识。每次调用带幂等键防重试。
 type ToolBroker struct {
-	caller        ToolCaller
-	runID         string
-	issueID       string
-	instanceID    string
-	agentID       string
-	workAssistant bool
+	caller            ToolCaller
+	runID             string
+	issueID           string
+	instanceID        string
+	agentID           string
+	workAssistant     bool
+	personalAssistant bool
 }
 
 // NewToolBroker 创建绑定当前 Run 的工具代理。

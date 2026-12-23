@@ -11,8 +11,15 @@ import (
 	"github.com/teamva-ai/teamva/server/internal/domain"
 )
 
+const personalAssistantSessionMetaPrefix = "personal_assistant_session:v1:"
+
 const assistantSessionSelect = `
-	SELECT s.id, s.agent_id, s.title, s.created_at, s.updated_at, s.scope
+	SELECT s.id, s.agent_id, s.title, s.created_at, s.updated_at,
+	       CASE
+	           WHEN EXISTS(SELECT 1 FROM app_metadata m WHERE m.key = 'personal_assistant_session:v1:' || s.id)
+	           THEN 'personal'
+	           ELSE s.scope
+	       END
 	FROM assistant_sessions s
 	JOIN agents a ON a.id = s.agent_id
 	JOIN computers c ON c.id = a.computer_id AND c.user_id = s.user_id
@@ -38,7 +45,24 @@ func (s *SQLite) ListAssistantSessions(ctx context.Context, userID string, scope
 	if err := scope.Validate(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, assistantSessionSelect+` AND s.scope = ? ORDER BY s.updated_at DESC, s.id DESC LIMIT 200`, userID, scope)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	switch scope {
+	case domain.AssistantPersonal:
+		rows, err = s.db.QueryContext(ctx, assistantSessionSelect+`
+			AND s.scope = 'work_history'
+			AND EXISTS(SELECT 1 FROM app_metadata m WHERE m.key = 'personal_assistant_session:v1:' || s.id)
+			ORDER BY s.updated_at DESC, s.id DESC LIMIT 200`, userID)
+	case domain.AssistantWorkHistory:
+		rows, err = s.db.QueryContext(ctx, assistantSessionSelect+`
+			AND s.scope = 'work_history'
+			AND NOT EXISTS(SELECT 1 FROM app_metadata m WHERE m.key = 'personal_assistant_session:v1:' || s.id)
+			ORDER BY s.updated_at DESC, s.id DESC LIMIT 200`, userID)
+	default:
+		rows, err = s.db.QueryContext(ctx, assistantSessionSelect+` AND s.scope = ? ORDER BY s.updated_at DESC, s.id DESC LIMIT 200`, userID, scope)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -64,9 +88,13 @@ func (s *SQLite) CreateAssistantSession(ctx context.Context, userID, title strin
 	}
 	title = strings.TrimSpace(title)
 	if title == "" {
-		title = "工作回顾"
-		if scope == domain.AssistantInspirations {
+		switch scope {
+		case domain.AssistantInspirations:
 			title = "灵感对话"
+		case domain.AssistantPersonal:
+			title = "个人助理"
+		default:
+			title = "工作回顾"
 		}
 	}
 	if len([]rune(title)) > 200 {
@@ -74,6 +102,27 @@ func (s *SQLite) CreateAssistantSession(ctx context.Context, userID, title strin
 	}
 	stamp := sqliteTimeValue(time.Now())
 	session := domain.AssistantSession{ID: newID("was"), AgentID: agent.ID, Title: title, Scope: scope, CreatedAt: stamp, UpdatedAt: stamp}
+	if scope == domain.AssistantPersonal {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return domain.AssistantSession{}, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO assistant_sessions(id, user_id, agent_id, title, created_at, updated_at, scope)
+			VALUES (?, ?, ?, ?, ?, ?, 'work_history')`, session.ID, userID, agent.ID, title, stamp, stamp); err != nil {
+			return domain.AssistantSession{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO app_metadata(key, value, updated_at)
+			VALUES (?, '{"scope":"personal"}', ?)`, personalAssistantSessionMetaPrefix+session.ID, stamp); err != nil {
+			return domain.AssistantSession{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return domain.AssistantSession{}, err
+		}
+		return session, nil
+	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO assistant_sessions(id, user_id, agent_id, title, created_at, updated_at, scope)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, session.ID, userID, agent.ID, title, stamp, stamp, scope)

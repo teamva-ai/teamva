@@ -21,6 +21,19 @@ function mockFetch(initial: Partial<NetworkAccess> = {}) {
   let failNext = false;
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     if (String(input).includes("/computer-use")) return envelope({ binary: { installed: false } });
+    if (String(input).includes("/system/relay")) {
+      return envelope({
+        enabled: false,
+        relay_url: "",
+        tunnel_id: "",
+        host_token_set: false,
+        passphrase_set: false,
+        connected: false,
+        active_clients: 0,
+        last_error: "",
+        can_manage: true
+      });
+    }
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body));
       bodies.push(body);
@@ -51,11 +64,29 @@ beforeEach(() => {
 afterEach(async () => { cleanup(); await Promise.resolve(); queryClient.clear(); vi.unstubAllGlobals(); });
 
 describe("Settings remote access automatic apply", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/settings?tab=remote");
+    location.path = "/settings";
+    location.search = "?tab=remote";
+  });
+
+  it("maps legacy ?tab=relay to the unified remote tab with both LAN access and E2E relay", async () => {
+    window.history.replaceState({}, "", "/settings?tab=relay");
+    location.path = "/settings";
+    location.search = "?tab=relay";
+    mockFetch();
+    render(ConsolePageTestHost, { page: Settings });
+    expect(screen.getByRole("tab", { name: t("settings.networkAccess") })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("switch", { name: t("settings.networkAccessToggle") })).toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: t("settings.relayEnableToggle") })).toBeInTheDocument();
+  });
+
   it("keeps shared password controls and eye focus/visibility changes do not submit", async () => {
     const request = mockFetch();
     render(ConsolePageTestHost, { page: Settings });
     const password = await screen.findByLabelText(t("settings.networkAccessPassword"), { selector: "input" });
-    const show = screen.getByRole("button", { name: t("settings.networkAccessShow") });
+    const passwordField = password.closest(".am-field") as HTMLElement;
+    const show = within(passwordField).getByRole("button", { name: t("settings.networkAccessShow") });
     expect(password).toHaveClass("am-input");
     expect(password).toHaveAttribute("data-size", "md");
     expect(show).toHaveClass("am-button");
@@ -63,7 +94,7 @@ describe("Settings remote access automatic apply", () => {
     expect(show).toHaveAttribute("data-icon", "true");
     expect(show).toHaveAttribute("type", "button");
     expect(show.closest("label")).toBeNull();
-    expect(password.closest(".am-field")?.querySelector("label")).toHaveAttribute("for", password.id);
+    expect(passwordField.querySelector("label")).toHaveAttribute("for", password.id);
     await fireEvent.input(password, { target: { value: "test-only-draft" } });
     const pointer = new MouseEvent("pointerdown", { bubbles: true, cancelable: true });
     show.dispatchEvent(pointer);
@@ -71,7 +102,7 @@ describe("Settings remote access automatic apply", () => {
     await fireEvent.focusOut(password, { relatedTarget: show });
     await fireEvent.click(show);
     expect(password).toHaveAttribute("type", "text");
-    const hide = screen.getByRole("button", { name: t("settings.networkAccessHide") });
+    const hide = within(passwordField).getByRole("button", { name: t("settings.networkAccessHide") });
     await fireEvent.focusOut(hide, { relatedTarget: password });
     await fireEvent.click(hide);
     expect(password).toHaveAttribute("type", "password");
@@ -195,7 +226,7 @@ describe("Settings display automatic apply", () => {
     mockFetch();
     const savePreferences = vi.fn();
     render(ConsolePageTestHost, { page: Settings, savePreferences });
-    await screen.findByRole("switch");
+    await screen.findByRole("combobox", { name: t("settings.language") });
     expect(savePreferences).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: t("settings.savePreferences") })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: t("appearance.discard") })).not.toBeInTheDocument();
@@ -362,7 +393,7 @@ describe("Settings display automatic apply", () => {
     mockFetch();
     const savePreferences = vi.fn(async (patch: UserPreferencesPatch) => savedPreferences(patch));
     render(ConsolePageTestHost, { page: Settings, savePreferences });
-    await screen.findByRole("switch");
+    await screen.findByRole("combobox", { name: t("settings.language") });
     const input = screen.getByLabelText(t(`appearance.${key}`), { selector: "input" });
     vi.useFakeTimers();
     try {
@@ -385,7 +416,7 @@ describe("Settings display automatic apply", () => {
     mockFetch();
     const savePreferences = vi.fn();
     render(ConsolePageTestHost, { page: Settings, savePreferences });
-    await screen.findByRole("switch");
+    await screen.findByRole("combobox", { name: t("settings.language") });
     const input = screen.getByLabelText(t(`appearance.${key}`), { selector: "input" }) as HTMLInputElement;
     const initial = input.value;
     await fireEvent.input(input, { target: { value: "#234567" } });

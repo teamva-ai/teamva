@@ -98,6 +98,7 @@ type StartRunPayload struct {
 	IssueAgentGenerationID string               `json:"issue_agent_generation_id,omitempty"`
 	ConversationNodeID     string               `json:"conversation_node_id,omitempty"`
 	AssistantSessionID     string               `json:"assistant_session_id,omitempty"`
+	AssistantScope         string               `json:"assistant_scope,omitempty"`
 	LeaseEpoch             int64                `json:"lease_epoch"`
 	Provider               string               `json:"provider"`
 	Prompt                 string               `json:"prompt"`

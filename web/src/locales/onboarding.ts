@@ -823,15 +823,15 @@ const rows: Record<string, string[]> = {
     "Перейти в рабочую область"
   ],
   navHome: [
-    "首页",
-    "首頁",
-    "Home",
-    "ホーム",
-    "Start",
-    "Accueil",
-    "Inicio",
-    "Início",
-    "Главная"
+    "Lumi",
+    "Lumi",
+    "Lumi",
+    "Lumi",
+    "Lumi",
+    "Lumi",
+    "Lumi",
+    "Lumi",
+    "Lumi"
   ],
   navProjectConfig: [
     "项目配置",

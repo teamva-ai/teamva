@@ -79,12 +79,15 @@ describe("application root", () => {
     expect(localNavigation).toHaveTextContent(t("shell.skills"));
     expect(localNavigation.querySelector('a[href="/programming-tools"]')).toBeNull();
     // Core workspace links are always visible; Project Setup links expand on click.
+    // Lumi (/workbench) sits above the project switcher as a global top-level entry.
+    const sidebar = document.querySelector("aside")!;
+    expect(sidebar.querySelector('a[href="/workbench"]')).not.toBeNull();
     expect(Array.from(projectNavigation.querySelectorAll("a"), (link) => link.getAttribute("href"))).toEqual([
-      "/workbench", "/issues", "/conversations", "/changes"
+      "/issues", "/conversations", "/changes"
     ]);
     await fireEvent.click(screen.getByRole("button", { name: t("onboarding.navProjectConfig") }));
     expect(Array.from(projectNavigation.querySelectorAll("a"), (link) => link.getAttribute("href"))).toEqual([
-      "/workbench", "/issues", "/conversations", "/changes", "/resources", "/memories", "/schedules"
+      "/issues", "/conversations", "/changes", "/resources", "/memories", "/schedules"
     ]);
     const mobileNavigation = screen.getAllByRole("navigation", { name: t("shell.projectNav") })[1];
     expect(Array.from(mobileNavigation.querySelectorAll("a"), (link) => link.getAttribute("href"))).toEqual([
@@ -132,8 +135,9 @@ describe("application root", () => {
 
     render(Root);
 
-    expect(await screen.findByRole("heading", { name: "默认项目", level: 1 }, { timeout: 5_000 })).toBeInTheDocument();
-    expect(screen.getAllByText(computer.name).length).toBeGreaterThan(0);
+    const projectButton = await screen.findByRole("button", { name: t("shell.selectProject") }, { timeout: 5_000 });
+    expect(projectButton).toHaveTextContent("默认项目");
+    expect(screen.queryByText(computer.name)).not.toBeInTheDocument();
   });
 
   it("shows only local display preferences in settings", async () => {

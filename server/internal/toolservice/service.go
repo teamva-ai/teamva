@@ -40,12 +40,16 @@ type Repository interface {
 type Execution struct {
 	Result            nodeprotocol.NodeRequestResult
 	ActivationIssueID string
+	WakeDispatcher    bool
 }
 
 type Service struct {
-	repository Repository
-	mu         sync.Mutex
-	requests   map[string]*requestExecution
+	repository           Repository
+	modelSetup           ModelSetup
+	mu                   sync.Mutex
+	requests             map[string]*requestExecution
+	confirmMu            sync.Mutex
+	pendingConfirmations map[string]pendingConfirmation
 }
 
 type requestExecution struct {
@@ -56,7 +60,19 @@ type requestExecution struct {
 }
 
 func New(repository Repository) *Service {
-	return &Service{repository: repository, requests: make(map[string]*requestExecution)}
+	return &Service{
+		repository:           repository,
+		requests:             make(map[string]*requestExecution),
+		pendingConfirmations: make(map[string]pendingConfirmation),
+	}
+}
+
+// SetPersonalCapabilities wires optional runtime-backed capabilities (such as
+// model provider setup) for Personal Assistant tools without changing New().
+func (s *Service) SetPersonalCapabilities(modelSetup ModelSetup) {
+	s.mu.Lock()
+	s.modelSetup = modelSetup
+	s.mu.Unlock()
 }
 
 // Execute authorizes a tool from its persisted run scope. IDs supplied by the
@@ -148,6 +164,9 @@ func (s *Service) execute(
 				}
 				return fail("assistant_scope_forbidden", "助手会话不允许调用该工具")
 			}
+		}
+		if scope.AssistantScope == string(domain.AssistantPersonal) {
+			return s.executePersonalTool(ctx, scope, request)
 		}
 		data, err := s.repository.ExecuteWorkReadTool(ctx, scope.UserID, request.Tool, request.Payload, scope.AssistantSessionID)
 		if err != nil {
@@ -349,7 +368,21 @@ func (s *Service) execute(
 }
 
 func isMutation(tool string) bool {
-	return tool == "issue_comment_create" || tool == "issue_comment_update_own"
+	switch tool {
+	case "issue_comment_create", "issue_comment_update_own",
+		"project_create", "project_update", "project_delete",
+		"issue_create", "issue_update", "issue_comment_post",
+		"agent_create", "agent_update", "agent_delete",
+		"schedule_create", "schedule_update", "schedule_toggle", "schedule_run_now", "schedule_delete",
+		"resource_add", "resource_delete",
+		"memory_create", "memory_update", "memory_archive", "memory_restore",
+		"inspiration_create", "inspiration_update", "inspiration_delete",
+		"preferences_update", "provider_configure", "approval_decide",
+		"work_records_clear", "run_stop":
+		return true
+	default:
+		return false
+	}
 }
 
 func commentRequestKey(request nodeprotocol.NodeRequest) string {

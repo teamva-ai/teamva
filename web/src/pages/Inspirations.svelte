@@ -2,7 +2,7 @@
   import { Button, Input, Select, hasOpenModal } from "../ui";
   import { createQuery } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
-  import { Bot, Lightbulb, Plus, Search, Trash2, X } from "lucide-svelte";
+  import { Lightbulb, Plus, Search, Trash2, X } from "lucide-svelte";
   import { api, idempotencyKey } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
   import { queryClient } from "../lib/query";
@@ -14,7 +14,6 @@
   } from "../lib/inspirations";
   import InspirationGroup from "../components/InspirationGroup.svelte";
   import InspirationEditor from "../components/InspirationEditor.svelte";
-  import WorkAssistant from "../components/WorkAssistant.svelte";
   import ErrorNotice from "../components/ErrorNotice.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import { useConsole } from "./shared.svelte";
@@ -28,8 +27,6 @@
     busy = $state(false),
     error = $state<unknown>(null);
   let panel = $state(false),
-    tab = $state<"edit" | "assistant">("edit"),
-    assistantMounted = $state(false),
     editorEpoch = $state(0);
   let deleting = $state<Inspiration | null>(null);
   let editor = $state<{ flush(): Promise<void>; toggleCompleted(): Promise<void> }>();
@@ -61,7 +58,7 @@
     queryKey: ["inspiration-detail", selected?.id],
     queryFn: ({ queryKey, signal }) => api(`/inspirations/${encodeURIComponent(String(queryKey[1]))}`, { signal }),
     enabled: Boolean(panel && selected),
-    refetchInterval: tab === "edit" ? false : 15_000,
+    refetchInterval: false,
     refetchOnWindowFocus: false
   }));
   $effect(() => {
@@ -93,7 +90,6 @@
       if (!active || location.search !== route) return;
       selected = note;
       panel = true;
-      tab = "edit";
       setQueryParam("note", id, true);
     } catch (e) {
       if (active && location.search === route) error = e;
@@ -118,7 +114,6 @@
       if (!active || location.search !== route || context.project?.id !== projectAtStart) return;
       selected = note;
       panel = true;
-      tab = "edit";
       setQueryParam("note", note.id, true);
     } catch (e) {
       if (active && location.search === route && context.project?.id === projectAtStart) error = e;
@@ -145,22 +140,6 @@
     } catch (e) {
       if (active && location.search === route) error = e;
       refresh();
-    } finally {
-      busy = false;
-    }
-  }
-  async function showAssistant() {
-    if (busy) return;
-    busy = true;
-    const route = location.search;
-    try {
-      await flush();
-      if (!active || location.search !== route) return;
-      panel = true;
-      tab = "assistant";
-      assistantMounted = true;
-    } catch (e) {
-      if (active && location.search === route) error = e;
     } finally {
       busy = false;
     }
@@ -230,33 +209,7 @@
       appliedLink = id;
       void choose(id);
     }
-    if (params.has("session")) {
-      panel = true;
-      tab = "assistant";
-      assistantMounted = true;
-    }
   });
-  function handlePanelTabKeydown(event: KeyboardEvent) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const next: "edit" | "assistant" =
-      event.key === "Home"
-        ? (selected ? "edit" : "assistant")
-        : event.key === "End"
-          ? "assistant"
-          : tab === "edit"
-            ? "assistant"
-            : selected
-              ? "edit"
-              : "assistant";
-    if (next === "edit" && selected) {
-      tab = "edit";
-      document.getElementById("inspiration-tab-edit")?.focus();
-    } else if (next === "assistant" && !busy) {
-      void showAssistant();
-      document.getElementById("inspiration-tab-assistant")?.focus();
-    }
-  }
   function isNarrowDrawerViewport(): boolean {
     if (typeof window === "undefined") return false;
     if (typeof matchMedia === "function") return matchMedia("(max-width: 1100px)").matches;
@@ -286,10 +239,6 @@
     </div>
     <div class="flex gap-2">
       <Button
-        type="button"
-        disabled={busy}
-        onclick={showAssistant}><Bot size={15} />{t("inspirations.assistant")}</Button
-      ><Button
         type="button" variant="primary"
         disabled={busy}
         onclick={() => create(context.project?.id ?? "")}
@@ -356,34 +305,10 @@
         aria-label={t("inspirations.title")}
       >
         <header class="flex items-center gap-2 border-b border-border px-3 py-2">
-          <div role="tablist" aria-label={t("inspirations.title")} class="flex flex-1 gap-1">
-            <button
-              id="inspiration-tab-edit"
-              type="button"
-              role="tab"
-              tabindex={tab === "edit" ? 0 : -1}
-              aria-selected={tab === "edit"}
-              class="cursor-pointer rounded px-3 py-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 {tab === 'edit'
-                ? 'bg-surface-subtle font-semibold text-text'
-                : 'text-muted hover:bg-surface-hover hover:text-text'}"
-              disabled={!selected}
-              onkeydown={handlePanelTabKeydown}
-              onclick={() => (tab = "edit")}>{t("inspirations.edit")}</button
-            ><button
-              id="inspiration-tab-assistant"
-              type="button"
-              role="tab"
-              tabindex={tab === "assistant" ? 0 : -1}
-              aria-selected={tab === "assistant"}
-              class="cursor-pointer rounded px-3 py-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 {tab === 'assistant'
-                ? 'bg-surface-subtle font-semibold text-text'
-                : 'text-muted hover:bg-surface-hover hover:text-text'}"
-              disabled={busy}
-              onkeydown={handlePanelTabKeydown}
-              onclick={showAssistant}>{t("inspirations.assistant")}</button
-            >
-          </div>
-          {#if selected && tab === "edit"}<Button
+          <h2 class="m-0 flex-1 truncate px-1 text-xs font-semibold text-text">
+            {t("inspirations.edit")}
+          </h2>
+          {#if selected}<Button
               type="button" controlSize="sm" icon variant="danger"
               aria-label={t("inspirations.delete")}
               disabled={busy}
@@ -395,7 +320,7 @@
             onclick={close}><X size={16} /></Button
           >
         </header>
-        <div class="min-h-0 flex-1" class:hidden={tab !== "edit"}>
+        <div class="min-h-0 flex-1">
           {#if selected}{#key selected.id + ":" + editorEpoch}<InspirationEditor
                 bind:this={editor}
                 note={selected}
@@ -405,21 +330,6 @@
                   void reload();
                 }}
               />{/key}{/if}
-        </div>
-        <div class="min-h-0 flex-1" class:hidden={tab !== "assistant"}>
-          {#if assistantMounted}<WorkAssistant
-              scope="inspirations"
-              query={{}}
-              selected={[]}
-              inspirationIDs={selected ? [selected.id] : []}
-              inspirationQuery={{ search: appliedSearch, status }}
-              contextLabel={selected?.title ?? ""}
-              beforeSend={flush}
-              onClose={() => {
-                if (selected) tab = "edit";
-                else void close();
-              }}
-            />{/if}
         </div>
       </aside>
     {/if}

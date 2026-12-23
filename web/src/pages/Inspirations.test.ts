@@ -60,9 +60,11 @@ async function createAndEdit() {
 }
 
 describe("Inspiration automatic naming and editor stability", () => {
-  it("creates without a title, then merges an asynchronous title/version without remounting its dirty editor", async () => {
+  it("creates without a title, hides removed assistant UI, then merges an asynchronous title/version without remounting its dirty editor", async () => {
     const request = setup();
+    expect(screen.queryByRole("button", { name: t("inspirations.assistant") })).not.toBeInTheDocument();
     const { title, body } = await createAndEdit();
+    expect(screen.queryByRole("tab", { name: t("inspirations.assistant") })).not.toBeInTheDocument();
     expect(request.creates).toEqual([{ project_id: "project-test", markdown: "" }]);
     await fireEvent.input(body, { target: { value: "# Unsaved markdown" } });
     request.rename();

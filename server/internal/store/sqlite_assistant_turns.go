@@ -57,9 +57,21 @@ func (s *SQLite) SendAssistantMessage(ctx context.Context, userID, sessionID, ke
 	if err != nil {
 		return domain.Run{}, err
 	}
-	prompt, err := buildAssistantPrompt(history, selectionJSON, references, request.Body)
-	if err != nil {
-		return domain.Run{}, err
+	var prompt string
+	if session.Scope == domain.AssistantPersonal {
+		summary, err := personalAssistantPromptSummaryTx(ctx, tx, userID)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		prompt, err = buildPersonalAssistantPrompt(history, summary, request.Body)
+		if err != nil {
+			return domain.Run{}, err
+		}
+	} else {
+		prompt, err = buildAssistantPrompt(history, selectionJSON, references, request.Body)
+		if err != nil {
+			return domain.Run{}, err
+		}
 	}
 	run, err := queueAssistantTurn(ctx, tx, session, provider, key, request.Body, prompt, selectionJSON)
 	if err != nil {
@@ -273,7 +285,8 @@ func queueAssistantTurn(ctx context.Context, tx *sql.Tx, session domain.Assistan
 	if provider.SystemPrompt != "" {
 		systemPrompt += "\n\n" + provider.SystemPrompt
 	}
-	payload := nodeprotocol.StartRunPayload{RunID: runID, AssistantSessionID: session.ID, AgentID: session.AgentID,
+	payload := nodeprotocol.StartRunPayload{RunID: runID, AssistantSessionID: session.ID,
+		AssistantScope: string(session.Scope), AgentID: session.AgentID,
 		Provider: provider.ProviderID, Model: provider.Model, ReadOnly: true, LeaseEpoch: 1,
 		SystemPrompt: systemPrompt, Skills: skills, Prompt: prompt}
 	encoded, err := marshalStartRunPayload(payload)

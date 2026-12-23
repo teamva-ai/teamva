@@ -10,6 +10,7 @@ import (
 // store adapters. Missing implementations are compile errors, not runtime UI errors.
 type WorkHistoryRepository interface {
 	QueryWorkRecords(context.Context, string, domain.WorkQuery) (domain.WorkPage, error)
+	WorkRecordHeatmap(ctx context.Context, userID string, days int, tzOffsetMinutes int, projectID string, includeChanges bool) (domain.WorkHeatmap, error)
 	GetWorkRecord(context.Context, string, string) (domain.WorkRecord, error)
 	WorkRecordChildren(context.Context, string, string) ([]domain.WorkRecord, error)
 	WorkRecordLinks(context.Context, string, domain.WorkRecord) ([]WorkLink, error)

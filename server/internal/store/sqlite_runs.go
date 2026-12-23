@@ -317,7 +317,11 @@ func (s *SQLite) GetRunScope(ctx context.Context, runID string) (RunScope, error
 		       COALESCE(runs.issue_agent_instance_id, ''), COALESCE(runs.goal_id, ''),
 		       COALESCE(runs.purpose, 'work'), COALESCE(goal.summary_comment_id, ''),
 		       COALESCE(runs.conversation_node_id, ''), COALESCE(runs.assistant_session_id,''),
-		       COALESCE(assistant_session.scope, '')
+		       CASE
+		           WHEN assistant_session.id IS NULL THEN ''
+		           WHEN EXISTS(SELECT 1 FROM app_metadata m WHERE m.key = 'personal_assistant_session:v1:' || assistant_session.id) THEN 'personal'
+		           ELSE assistant_session.scope
+		       END
 		FROM runs
 		LEFT JOIN projects owning_project ON owning_project.id = runs.project_id
 		JOIN computers owning_computer ON owning_computer.id = COALESCE(owning_project.computer_id,runs.computer_id)

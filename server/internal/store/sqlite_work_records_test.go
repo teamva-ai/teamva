@@ -192,3 +192,132 @@ func TestGeneralAgentAndGlobalAssistantDurability(t *testing.T) {
 		t.Fatal("assistant history lost on restart")
 	}
 }
+
+func TestWorkRecordHeatmapBucketingTimezoneFilterAndStreak(t *testing.T) {
+	f := newSQLiteAgentTestFixture(t)
+	defer f.repository.Close()
+	s := f.repository
+	ctx := t.Context()
+
+	// Reference "now": 2026-06-16T04:00:00Z (which is 2026-06-16 12:00:00 in UTC+8).
+	now := time.Date(2026, 6, 16, 4, 0, 0, 0, time.UTC)
+
+	records := []struct {
+		userID string
+		rec    domain.WorkRecord
+	}{
+		// 2026-06-15T18:00:00Z -> 2026-06-16 in UTC+8 (-480), 2026-06-15 in UTC (0).
+		{f.user.ID, domain.WorkRecord{
+			ID: "hm-1", Kind: "operation", Action: "issue.create", ActorType: "user", ActorID: f.user.ID,
+			ObjectType: "issue", ObjectID: "iss-1", ProjectID: "proj-a", Outcome: "succeeded",
+			OccurredAt: "2026-06-15T18:00:00Z",
+		}},
+		// 2026-06-15T10:00:00Z -> 2026-06-15 in both UTC+8 and UTC.
+		{f.user.ID, domain.WorkRecord{
+			ID: "hm-2", Kind: "operation", Action: "comment.create", ActorType: "user", ActorID: f.user.ID,
+			ObjectType: "comment", ObjectID: "cmt-1", ProjectID: "proj-a", Outcome: "succeeded",
+			OccurredAt: "2026-06-15T10:00:00Z",
+		}},
+		// Navigation record -> always excluded from activity heatmap so page clicks do not inflate work output.
+		{f.user.ID, domain.WorkRecord{
+			ID: "hm-nav", Kind: "navigation", Action: "navigation.changed", ActorType: "user", ActorID: f.user.ID,
+			ObjectType: "project", ObjectID: "proj-a", ProjectID: "proj-a", Outcome: "succeeded",
+			OccurredAt: "2026-06-15T11:00:00Z",
+		}},
+		// 2026-06-14T12:00:00Z -> 2026-06-14 in both UTC+8 and UTC (proj-b).
+		{f.user.ID, domain.WorkRecord{
+			ID: "hm-3", Kind: "operation", Action: "issue.update", ActorType: "user", ActorID: f.user.ID,
+			ObjectType: "issue", ObjectID: "iss-2", ProjectID: "proj-b", Outcome: "succeeded",
+			OccurredAt: "2026-06-14T12:00:00Z",
+		}},
+		// Change record on 2026-06-16T01:00:00Z -> excluded unless includeChanges=true.
+		{f.user.ID, domain.WorkRecord{
+			ID: "hm-change", Kind: "change", Action: "issue.updated", ActorType: "user", ActorID: f.user.ID,
+			ObjectType: "issue", ObjectID: "iss-1", ProjectID: "proj-a", Outcome: "succeeded",
+			OccurredAt: "2026-06-16T01:00:00Z",
+		}},
+		// Record outside the 7-day window (2026-06-01).
+		{f.user.ID, domain.WorkRecord{
+			ID: "hm-old", Kind: "operation", Action: "issue.create", ActorType: "user", ActorID: f.user.ID,
+			ObjectType: "issue", ObjectID: "iss-old", ProjectID: "proj-a", Outcome: "succeeded",
+			OccurredAt: "2026-06-01T12:00:00Z",
+		}},
+	}
+	for _, item := range records {
+		if err := s.AppendWorkRecord(ctx, item.userID, item.rec); err != nil {
+			t.Fatalf("append %s: %v", item.rec.ID, err)
+		}
+	}
+
+	// UTC+8 (tzOffsetMinutes = -480), 7 days, all projects, exclude changes:
+	// Active on 2026-06-14 (1), 2026-06-15 (1), 2026-06-16 (1) -> streak = 3 ending today.
+	hmCN, err := s.workRecordHeatmapAt(ctx, f.user.ID, 7, -480, "", false, now)
+	if err != nil {
+		t.Fatalf("heatmap UTC+8: %v", err)
+	}
+	if hmCN.StartDate != "2026-06-10" || hmCN.EndDate != "2026-06-16" {
+		t.Fatalf("unexpected range: %s..%s", hmCN.StartDate, hmCN.EndDate)
+	}
+	if hmCN.Total != 3 || hmCN.ActiveDays != 3 || hmCN.CurrentStreak != 3 {
+		t.Fatalf("unexpected UTC+8 summary: %+v", hmCN)
+	}
+	if len(hmCN.Days) != 3 || hmCN.Days[0].Date != "2026-06-14" || hmCN.Days[1].Date != "2026-06-15" || hmCN.Days[2].Date != "2026-06-16" {
+		t.Fatalf("unexpected UTC+8 days: %+v", hmCN.Days)
+	}
+
+	// UTC (tzOffsetMinutes = 0), 7 days, all projects, exclude changes:
+	// hm-1 falls on 2026-06-15 -> 2026-06-14 (1), 2026-06-15 (2), today 2026-06-16 has 0.
+	// CurrentStreak counts consecutive active days ending yesterday -> 2.
+	hmUTC, err := s.workRecordHeatmapAt(ctx, f.user.ID, 7, 0, "", false, now)
+	if err != nil {
+		t.Fatalf("heatmap UTC: %v", err)
+	}
+	if hmUTC.Total != 3 || hmUTC.ActiveDays != 2 || hmUTC.CurrentStreak != 2 {
+		t.Fatalf("unexpected UTC summary: %+v", hmUTC)
+	}
+	if len(hmUTC.Days) != 2 || hmUTC.Days[1].Date != "2026-06-15" || hmUTC.Days[1].Count != 2 {
+		t.Fatalf("unexpected UTC days: %+v", hmUTC.Days)
+	}
+
+	// Include changes in UTC: adds hm-change on 2026-06-16 -> streak becomes 3, total 4.
+	hmWithChanges, err := s.workRecordHeatmapAt(ctx, f.user.ID, 7, 0, "", true, now)
+	if err != nil {
+		t.Fatalf("heatmap includeChanges: %v", err)
+	}
+	if hmWithChanges.Total != 4 || hmWithChanges.ActiveDays != 3 || hmWithChanges.CurrentStreak != 3 {
+		t.Fatalf("unexpected includeChanges summary: %+v", hmWithChanges)
+	}
+
+	// Filter by project_id="proj-b" in UTC+8: only 2026-06-14 (1).
+	// Neither today (16th) nor yesterday (15th) is active -> CurrentStreak = 0.
+	hmProjB, err := s.workRecordHeatmapAt(ctx, f.user.ID, 7, -480, "proj-b", false, now)
+	if err != nil {
+		t.Fatalf("heatmap proj-b: %v", err)
+	}
+	if hmProjB.Total != 1 || hmProjB.ActiveDays != 1 || hmProjB.CurrentStreak != 0 {
+		t.Fatalf("unexpected proj-b summary: %+v", hmProjB)
+	}
+
+	// Clamping checks: days=0 defaults to 365; days=3 clamps to 7; days=999 clamps to 366.
+	hmDefault, err := s.workRecordHeatmapAt(ctx, f.user.ID, 0, 0, "", false, now)
+	if err != nil {
+		t.Fatalf("heatmap default days: %v", err)
+	}
+	if hmDefault.StartDate != "2025-06-17" || hmDefault.EndDate != "2026-06-16" {
+		t.Fatalf("unexpected default 365-day range: %s..%s", hmDefault.StartDate, hmDefault.EndDate)
+	}
+	hmMin, err := s.workRecordHeatmapAt(ctx, f.user.ID, 2, 0, "", false, now)
+	if err != nil || hmMin.StartDate != "2026-06-10" {
+		t.Fatalf("unexpected min-clamped range: %+v err=%v", hmMin, err)
+	}
+	hmMax, err := s.workRecordHeatmapAt(ctx, f.user.ID, 999, 0, "", false, now)
+	if err != nil || hmMax.StartDate != "2025-06-16" {
+		t.Fatalf("unexpected max-clamped range: %+v err=%v", hmMax, err)
+	}
+
+	// Cross-owner isolation: another user sees zero records.
+	hmOther, err := s.workRecordHeatmapAt(ctx, "another-owner", 7, -480, "", false, now)
+	if err != nil || hmOther.Total != 0 || hmOther.ActiveDays != 0 || hmOther.CurrentStreak != 0 || len(hmOther.Days) != 0 {
+		t.Fatalf("cross-owner heatmap leaked data: %+v err=%v", hmOther, err)
+	}
+}

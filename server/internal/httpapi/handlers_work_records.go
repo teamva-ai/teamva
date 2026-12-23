@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,36 @@ func (a *API) queryWorkRecords(c *gin.Context) {
 		return
 	}
 	respond(c, 200, v, 0)
+}
+func (a *API) getWorkRecordHeatmap(c *gin.Context) {
+	days := 0
+	if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			respondError(c, domain.Invalid("天数参数无效"))
+			return
+		}
+		days = parsed
+	}
+	tzOffset := 0
+	if raw := strings.TrimSpace(c.Query("tz_offset")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			respondError(c, domain.Invalid("时区偏移参数无效"))
+			return
+		}
+		tzOffset = parsed
+	}
+	projectID := strings.TrimSpace(c.Query("project_id"))
+	rawIncludeChanges := strings.TrimSpace(strings.ToLower(c.Query("include_changes")))
+	includeChanges := rawIncludeChanges == "true" || rawIncludeChanges == "1"
+
+	heatmap, err := a.store.WorkRecordHeatmap(c.Request.Context(), authenticatedUser(c).ID, days, tzOffset, projectID, includeChanges)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	respond(c, http.StatusOK, heatmap, 0)
 }
 func (a *API) getWorkRecord(c *gin.Context) {
 	r := a.store

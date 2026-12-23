@@ -648,3 +648,45 @@ export interface ConversationGoal extends Versioned {
   note: string;
   status_reason: string;
 }
+
+export interface WorkbenchOverview {
+  projects: Array<{
+    id: string;
+    name: string;
+    is_default?: boolean;
+    open_issue_count: number;
+    active_run_count: number;
+  }>;
+  active_runs: Array<{
+    id: string;
+    project_id: string;
+    project_name: string;
+    issue_id?: string;
+    issue_title?: string;
+    agent_id?: string;
+    agent_name?: string;
+    status: string;
+    created_at: string;
+  }>;
+  pending_approvals: Array<{
+    id: string;
+    project_id: string;
+    run_id: string;
+    tool_name: string;
+    risk: string;
+    summary: string;
+    created_at: string;
+  }>;
+  recent_open_issues: Array<{
+    id: string;
+    project_id: string;
+    project_name: string;
+    title: string;
+    status: string;
+    updated_at: string;
+  }>;
+  agents_count: number;
+  configured_agents_count: number;
+  schedules_count: number;
+  enabled_schedules_count: number;
+}

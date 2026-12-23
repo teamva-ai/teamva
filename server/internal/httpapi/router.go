@@ -150,6 +150,7 @@ func buildRouter(
 		protected.Use(api.captureWorkOperation())
 	}
 	protected.POST("/work-records/query", api.queryWorkRecords)
+	protected.GET("/work-records/heatmap", api.getWorkRecordHeatmap)
 	protected.POST("/work-records/navigation", api.recordWorkNavigation)
 	protected.POST("/work-records/clear", api.clearWorkRecords)
 	protected.GET("/work-records/:record_id", api.getWorkRecord)
@@ -168,6 +169,7 @@ func buildRouter(
 	protected.POST("/work-assistant/sessions", api.createAssistantSession)
 	protected.GET("/work-assistant/sessions/:session_id/messages", api.listAssistantMessages)
 	protected.POST("/work-assistant/sessions/:session_id/messages", api.sendAssistantMessage)
+	protected.GET("/workbench/overview", api.getWorkbenchOverview)
 	protected.GET("/auth/bootstrap", api.getAuthBootstrap)
 	protected.GET("/auth/csrf", api.getCSRFToken)
 	protected.GET("/me", api.getMe)

@@ -287,6 +287,44 @@ paths:
                       total: {type: integer}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
+  /work-records/heatmap:
+    get:
+      operationId: getWorkRecordHeatmap
+      summary: 获取按日聚合的工作记录活跃度热力图
+      description: 按客户端时区偏移（分钟，同 JS Date.getTimezoneOffset()）聚合指定天数内每日工作记录数量，用于渲染贡献日历。仅返回非零日期桶、总数、活跃天数与当前连续活跃天数。
+      tags: [Identity]
+      parameters:
+        - {name: days, in: query, required: false, schema: {type: integer, minimum: 7, maximum: 366, default: 365}}
+        - {name: tz_offset, in: query, required: false, schema: {type: integer, minimum: -840, maximum: 840, default: 0}}
+        - {name: project_id, in: query, required: false, schema: {type: string}}
+        - {name: include_changes, in: query, required: false, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: 按日聚合热力图数据
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [days, total, active_days, current_streak, start_date, end_date]
+                    properties:
+                      days:
+                        type: array
+                        items:
+                          type: object
+                          required: [date, count]
+                          properties:
+                            date: {type: string, format: date}
+                            count: {type: integer, minimum: 1}
+                      total: {type: integer, minimum: 0}
+                      active_days: {type: integer, minimum: 0}
+                      current_streak: {type: integer, minimum: 0}
+                      start_date: {type: string, format: date}
+                      end_date: {type: string, format: date}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
   /work-records/{record_id}:
     get:
       operationId: getWorkRecord
@@ -389,12 +427,21 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Success'}
         '401': {$ref: '#/components/responses/Error'}
+  /workbench/overview:
+    get:
+      operationId: getWorkbenchOverview
+      summary: 获取跨项目个人助理工作台总览
+      description: 聚合当前用户所有项目的活跃任务数、进行中 Run、待处理审批、最近更新的开放任务及 Agent/定时任务统计。
+      tags: [Identity]
+      responses:
+        '200': {$ref: '#/components/responses/Success'}
+        '401': {$ref: '#/components/responses/Error'}
   /work-assistant/sessions:
     get:
       operationId: listAssistantSessions
       summary: 获取全局助手会话列表
       parameters:
-        - {name: scope, in: query, schema: {type: string, enum: [work_history, inspirations], default: work_history}}
+        - {name: scope, in: query, schema: {type: string, enum: [work_history, inspirations, personal], default: work_history}}
       tags: [Identity]
       responses:
         '200': {$ref: '#/components/responses/Success'}
@@ -412,7 +459,7 @@ paths:
               additionalProperties: false
               properties:
                 title: {type: string, maxLength: 200}
-                scope: {type: string, enum: [work_history, inspirations], default: work_history}
+                scope: {type: string, enum: [work_history, inspirations, personal], default: work_history}
       responses:
         '201': {$ref: '#/components/responses/Success'}
         '400': {$ref: '#/components/responses/Error'}

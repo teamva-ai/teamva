@@ -49,6 +49,7 @@ const rows: Record<string, string[]> = {
   saveFilter: ["保存筛选","儲存篩選","Save filter","フィルター保存","Filter speichern","Enregistrer le filtre","Guardar filtro","Salvar filtro","Сохранить фильтр"],
   filterName: ["筛选名称","篩選名稱","Filter name","フィルター名","Filtername","Nom du filtre","Nombre del filtro","Nome do filtro","Название фильтра"],
   changes: ["包含底层变更","包含底層變更","Include underlying changes","内部変更を含む","Änderungen einschließen","Inclure les changements","Incluir cambios","Incluir alterações","Включить изменения"],
+  navigation: ["包含页面导航","包含頁面導覽","Include page navigation","ページ移動を含む","Seitennavigation einschließen","Inclure la navigation","Incluir navegación","Incluir navegação","Включить навигацию"],
   time: ["时间","時間","Time","時刻","Zeit","Heure","Hora","Hora","Время"],
   action: ["动作","動作","Action","操作","Aktion","Action","Acción","Ação","Действие"],
   object: ["对象","物件","Object","対象","Objekt","Objet","Objeto","Objeto","Объект"],
@@ -82,5 +83,25 @@ const rows: Record<string, string[]> = {
   joinMode: ["逻辑组合方式","邏輯組合方式","Match logic","条件の結合方法","Verknüpfungslogik","Logique de combinaison","Lógica de combinación","Lógica de combinação","Логика объединения"],
   joinAnd: ["且 (AND)","且 (AND)","AND","AND（すべて一致）","UND (AND)","ET (AND)","Y (AND)","E (AND)","И (AND)"],
   joinOr: ["或 (OR)","或 (OR)","OR","OR（いずれか一致）","ODER (OR)","OU (OR)","O (OR)","OU (OR)","ИЛИ (OR)"],
+  run: ["运行","執行","Run","実行","Ausführen","Exécuter","Ejecutar","Executar","Запустить"],
+  selectAll: ["全选本页","全選本頁","Select page","このページを全選択","Seite auswählen","Tout sélectionner","Seleccionar página","Selecionar página","Выбрать страницу"],
+  actionWithKind: ["{{verb}}了{{kind}}","{{verb}}了{{kind}}","{{verb}} {{kind}}","{{kind}}を{{verb}}","{{kind}} · {{verb}}","{{verb}} · {{kind}}","{{verb}} · {{kind}}","{{verb}} · {{kind}}","{{verb}} · {{kind}}"],
 };
+
+const heatmapRows: Record<string, string[]> = {
+  title: ["活动热力图","活動熱力圖","Activity heatmap","アクティビティヒートマップ","Aktivitäts-Heatmap","Carte d’activité","Mapa de actividad","Mapa de atividade","Карта активности"],
+  totalYear: ["过去一年共 {{count}} 条记录","過去一年共 {{count}} 筆紀錄","{{count}} records in the last year","過去 1 年間で {{count}} 件の記録","{{count}} Einträge im letzten Jahr","{{count}} entrées sur l’année","{{count}} registros en el último año","{{count}} registros no último ano","Записей за последний год: {{count}}"],
+  activeDays: ["活跃 {{count}} 天","活躍 {{count}} 天","{{count}} active days","稼働 {{count}} 日","{{count}} aktive Tage","{{count}} jours actifs","{{count}} días activos","{{count}} dias ativos","Активных дней: {{count}}"],
+  streak: ["连续 {{count}} 天","連續 {{count}} 天","{{count}} day streak","連続 {{count}} 日","{{count}} Tage in Folge","Série de {{count}} jours","Racha de {{count}} días","Sequência de {{count}} dias","Серия: {{count}} дн."],
+  less: ["少","少","Less","少","Weniger","Moins","Menos","Menos","Меньше"],
+  more: ["多","多","More","多","Mehr","Plus","Más","Mais","Больше"],
+  clickHint: ["点击方块按天查看","點擊方塊按天檢視","Click a day to filter","日付をクリックして絞り込み","Tag anklicken zum Filtern","Cliquez sur un jour pour filtrer","Haz clic en un día para filtrar","Clique em um dia para filtrar","Нажмите на день для фильтрации"],
+  dayCount: ["{{date}} · {{count}} 条工作记录","{{date}} · {{count}} 筆工作紀錄","{{date}} · {{count}} records","{{date}} · {{count}} 件の記録","{{date}} · {{count}} Einträge","{{date}} · {{count}} entrées","{{date}} · {{count}} registros","{{date}} · {{count}} registros","{{date}} · Записей: {{count}}"],
+  dayEmpty: ["{{date}} · 无记录","{{date}} · 無紀錄","{{date}} · No records","{{date}} · 記録なし","{{date}} · Keine Einträge","{{date}} · Aucune entrée","{{date}} · Sin registros","{{date}} · Sem registros","{{date}} · Нет записей"],
+  selectedDay: ["{{date}} · 共 {{count}} 条工作记录","{{date}} · 共 {{count}} 筆工作紀錄","{{date}} · {{count}} records","{{date}} · {{count}} 件の記録","{{date}} · {{count}} Einträge","{{date}} · {{count}} entrées","{{date}} · {{count}} registros","{{date}} · {{count}} registros","{{date}} · Записей: {{count}}"],
+  clearDate: ["查看全部","檢視全部","Show all","すべて表示","Alle anzeigen","Tout afficher","Ver todo","Mostrar tudo","Показать все"],
+  dayGroupCount: ["{{count}} 条","{{count}} 筆","{{count}}","{{count}} 件","{{count}}","{{count}}","{{count}}","{{count}}","{{count}}"]
+};
+
 export const workTranslations = Object.fromEntries(locales.map((locale,index) => [locale,Object.fromEntries(Object.entries(rows).map(([key,values])=>[key,values[index]]))])) as Record<SupportedLocale, Record<string,string>>;
+export const workHeatmapTranslations = Object.fromEntries(locales.map((locale,index) => [locale,Object.fromEntries(Object.entries(heatmapRows).map(([key,values])=>[key,values[index]]))])) as Record<SupportedLocale, Record<string,string>>;

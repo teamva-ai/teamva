@@ -151,6 +151,9 @@ func newLocalWithController(
 	}
 	local.commandLeaseNanos.Store(int64(time.Minute))
 	caller.notify = local.NotifyIssueActivation
+	if caller.tools != nil {
+		caller.tools.SetPersonalCapabilities(local)
+	}
 	// Runtime events are imported before recovery classifies surviving active
 	// runs. This preserves a completion event committed by runtime just before
 	// the previous process exited and still guarantees commit-before-ACK.
@@ -1122,7 +1125,7 @@ type localToolCaller struct {
 
 func (c *localToolCaller) SendToolRequest(ctx context.Context, request nodeprotocol.NodeRequest) (nodeprotocol.NodeRequestResult, error) {
 	execution := c.tools.Execute(ctx, c.computer.ID, request)
-	if execution.ActivationIssueID != "" && c.notify != nil {
+	if (execution.ActivationIssueID != "" || execution.WakeDispatcher) && c.notify != nil {
 		c.notify(execution.ActivationIssueID)
 	}
 	return execution.Result, nil

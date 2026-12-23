@@ -1,139 +1,132 @@
 <script lang="ts">
-  import { Button, Checkbox, DatePicker, Input, Select, Field, FieldGroup, hasOpenModal } from "../ui";
+  import { Button, Checkbox, DatePicker, Input, Select, Field, FieldGroup } from "../ui";
   import { createMutation, createQuery } from "@tanstack/svelte-query";
-  import { Bot, ChevronDown, ChevronRight, Filter, RefreshCw, Search, Trash2 } from "lucide-svelte";
+  import {
+    Calendar,
+    ChevronDown,
+    ChevronRight,
+    Filter,
+    RefreshCw,
+    Search,
+    Trash2,
+    X
+  } from "lucide-svelte";
   import { api } from "../lib/api";
   import { localeInfo, t } from "../lib/i18n.svelte";
   import { queryClient } from "../lib/query";
   import { location, setQueryParam } from "../lib/router.svelte";
   import {
-    cleanWorkCondition,
-    type WorkQuery,
+    formatLocalDateKey,
+    localDayRangeISO,
+    parseLocalDateKey,
     type WorkCondition,
+    type WorkHeatmap as WorkHeatmapData,
     type WorkPage,
-    type WorkFilter,
+    type WorkQuery,
     type WorkRecord
   } from "../lib/workRecords";
-  import WorkFilterBuilder from "../components/WorkFilterBuilder.svelte";
+  import WorkHeatmap from "../components/WorkHeatmap.svelte";
   import WorkRecordDetail from "../components/WorkRecordDetail.svelte";
-  import WorkAssistant from "../components/WorkAssistant.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ErrorNotice from "../components/ErrorNotice.svelte";
   import { useConsole } from "./shared.svelte";
+
   const context = useConsole();
+  const tzOffset = new Date().getTimezoneOffset();
+
   let search = $state("");
   let from = $state("");
   let until = $state("");
   let projectID = $state("");
   let includeChanges = $state(false);
-  let condition = $state<WorkCondition>({ join: "and", conditions: [] });
+  let includeNavigation = $state(false);
+  let selectedDate = $state("");
   let advanced = $state(false);
-  let filterName = $state("");
-  let selectedFilterId = $state("");
   let pageSize = $state(50);
-  let query = $state<WorkQuery>({ limit: 50 });
+  let query = $state<WorkQuery>({
+    filter: { join: "and", conditions: [{ field: "kind", operator: "eq", value: "operation" }] },
+    limit: 50
+  });
   let expanded = $state<string[]>([]);
-  let selected = $state<string[]>([]);
-  let showAssistant = $state(
-    typeof matchMedia !== "undefined" && matchMedia("(min-width: 1100px)").matches
-  );
   let clearQuery = $state<WorkQuery | null>(null);
-  let pendingDeleteFilter = $state<WorkFilter | null>(null);
+
   const records = createQuery<WorkPage>(() => ({
     queryKey: ["work-records", query],
     queryFn: () => api("/work-records/query", { body: query }),
     refetchInterval: 5000
   }));
-  const pageRecordIds = $derived((records.data?.items ?? []).map((item) => item.id));
-  const allPageSelected = $derived(
-    pageRecordIds.length > 0 && pageRecordIds.every((id) => selected.includes(id))
-  );
-  const somePageSelected = $derived(
-    pageRecordIds.some((id) => selected.includes(id)) && !allPageSelected
-  );
-  function toggleSelectAllPage(checked: boolean) {
-    if (checked) {
-      selected = [...new Set([...selected, ...pageRecordIds])];
-    } else {
-      const pageSet = new Set(pageRecordIds);
-      selected = selected.filter((id) => !pageSet.has(id));
-    }
-  }
-  const filters = createQuery<{ items: WorkFilter[] }>(() => ({
-    queryKey: ["work-filters"],
-    queryFn: () => api("/work-record-filters")
+
+  const heatmap = createQuery<WorkHeatmapData>(() => ({
+    queryKey: ["work-records-heatmap", projectID, includeChanges, tzOffset],
+    queryFn: async () => {
+      const params = new URLSearchParams({
+        days: "365",
+        tz_offset: String(tzOffset),
+        include_changes: includeChanges ? "true" : "false"
+      });
+      if (projectID) params.set("project_id", projectID);
+      try {
+        const res = await api<Partial<WorkHeatmapData> | null>(
+          `/work-records/heatmap?${params.toString()}`
+        );
+        return {
+          days: Array.isArray(res?.days) ? res.days : [],
+          total: typeof res?.total === "number" ? res.total : 0,
+          active_days: typeof res?.active_days === "number" ? res.active_days : 0,
+          current_streak: typeof res?.current_streak === "number" ? res.current_streak : 0,
+          start_date: typeof res?.start_date === "string" ? res.start_date : "",
+          end_date: typeof res?.end_date === "string" ? res.end_date : ""
+        };
+      } catch {
+        return {
+          days: [],
+          total: 0,
+          active_days: 0,
+          current_streak: 0,
+          start_date: "",
+          end_date: ""
+        };
+      }
+    },
+    refetchInterval: 15000
   }));
-  const saveFilter = createMutation(() => ({
-    mutationFn: () => api("/work-record-filters", { body: { name: filterName, query: buildQuery() } }),
-    onSuccess: () => {
-      filterName = "";
-      void queryClient.invalidateQueries({ queryKey: ["work-filters"] });
-    }
-  }));
-  const deleteFilter = createMutation(() => ({
-    mutationFn: (id: string) => api(`/work-record-filters/${id}`, { method: "DELETE" }),
-    onSuccess: (_result, id) => {
-      if (pendingDeleteFilter?.id === id) pendingDeleteFilter = null;
-      if (selectedFilterId === id) selectedFilterId = "";
-      void queryClient.invalidateQueries({ queryKey: ["work-filters"] });
-    }
-  }));
+
   const clear = createMutation(() => ({
     mutationFn: () => api("/work-records/clear", { body: { query: clearQuery, confirm: true } }),
     onSuccess: () => {
       clearQuery = null;
-      selected = [];
       expanded = [];
       void queryClient.invalidateQueries({ queryKey: ["work-records"] });
+      void queryClient.invalidateQueries({ queryKey: ["work-records-heatmap"] });
     }
   }));
+
   function safeISO(value?: string): string | undefined {
     if (!value) return undefined;
     const d = new Date(value);
     return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
   }
-  function stripTopProjectCondition(filter?: WorkCondition): WorkCondition | undefined {
-    if (!filter) return undefined;
-    if (filter.field === "project_id" && filter.operator === "eq") return undefined;
-    if ((!filter.join || filter.join === "and") && filter.conditions) {
-      const remaining = filter.conditions.filter(
-        (c) => !(c.field === "project_id" && c.operator === "eq")
-      );
-      return remaining.length ? { ...filter, conditions: remaining } : undefined;
-    }
-    return filter;
-  }
-  function extractTopProjectCondition(filter?: WorkCondition): {
-    projectId: string;
-    rest: WorkCondition;
-  } {
-    if (!filter) return { projectId: "", rest: { join: "and", conditions: [] } };
+
+  function extractTopProjectCondition(filter?: WorkCondition): string {
+    if (!filter) return "";
     if (filter.field === "project_id" && filter.operator === "eq") {
-      return { projectId: filter.value ?? "", rest: { join: "and", conditions: [] } };
+      return filter.value ?? "";
     }
     if ((!filter.join || filter.join === "and") && filter.conditions) {
       const proj = filter.conditions.find(
         (c) => c.field === "project_id" && c.operator === "eq" && Boolean(c.value)
       );
-      if (proj) {
-        const remaining = filter.conditions.filter((c) => c !== proj);
-        if (remaining.length === 1 && remaining[0].conditions) {
-          return { projectId: proj.value ?? "", rest: remaining[0] };
-        }
-        return {
-          projectId: proj.value ?? "",
-          rest: { join: filter.join ?? "and", conditions: remaining }
-        };
-      }
+      if (proj) return proj.value ?? "";
     }
-    return { projectId: "", rest: filter.conditions ? filter : { join: "and", conditions: [filter] } };
+    return "";
   }
+
   function buildQuery(): WorkQuery {
-    const cleaned = cleanWorkCondition(condition);
-    const extra = projectID ? stripTopProjectCondition(cleaned) : cleaned;
     const conditions: WorkCondition[] = [];
+    if (!includeNavigation && !includeChanges) {
+      conditions.push({ field: "kind", operator: "eq", value: "operation" });
+    }
     if (projectID) conditions.push({ field: "project_id", operator: "eq", value: projectID });
-    if (extra) conditions.push(extra);
     return {
       search,
       from: safeISO(from),
@@ -144,6 +137,11 @@
       offset: 0
     };
   }
+
+  const hasAdvancedFilters = $derived(
+    Boolean((!selectedDate && (from || until)) || includeChanges || includeNavigation)
+  );
+
   function clearDeepLinkParams() {
     const params = new URLSearchParams(location.search);
     if (params.has("record")) setQueryParam("record", null, true);
@@ -151,42 +149,83 @@
     requested = "";
     requestedRun = "";
   }
+
   function apply() {
+    if (selectedDate) {
+      const expected = localDayRangeISO(selectedDate);
+      if (!expected || safeISO(from) !== expected.from || safeISO(until) !== expected.until) {
+        selectedDate = "";
+      }
+    }
     query = buildQuery();
-    selected = [];
     clearDeepLinkParams();
   }
+
+  function selectHeatmapDate(date: string) {
+    if (!date) {
+      selectedDate = "";
+      from = "";
+      until = "";
+      query = buildQuery();
+      clearDeepLinkParams();
+      return;
+    }
+    const range = localDayRangeISO(date);
+    if (!range) return;
+    selectedDate = date;
+    from = range.from;
+    until = range.until;
+    query = buildQuery();
+    clearDeepLinkParams();
+  }
+
   function reset() {
     search = "";
     from = "";
     until = "";
     projectID = "";
     includeChanges = false;
-    condition = { join: "and", conditions: [] };
-    selectedFilterId = "";
+    includeNavigation = false;
+    selectedDate = "";
     apply();
   }
-  function load(f: WorkFilter) {
-    selectedFilterId = f.id;
-    query = { ...f.query, offset: 0, limit: pageSize };
-    search = f.query.search ?? "";
-    from = f.query.from ?? "";
-    until = f.query.until ?? "";
-    const extracted = extractTopProjectCondition(f.query.filter);
-    projectID = extracted.projectId;
-    condition = extracted.rest;
-    includeChanges = Boolean(f.query.include_changes);
-    advanced = true;
-    selected = [];
-    clearDeepLinkParams();
-  }
+
   function formatRecordTime(value: string): string {
     const d = new Date(value);
     return Number.isFinite(d.getTime()) ? d.toLocaleString(localeInfo.value) : value;
   }
+
+  function formatRecordClock(value: string): string {
+    const d = new Date(value);
+    return Number.isFinite(d.getTime())
+      ? d.toLocaleTimeString(localeInfo.value, {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit"
+        })
+      : value;
+  }
+
+  function formatDateHeading(dateKey: string): string {
+    const d = parseLocalDateKey(dateKey);
+    if (!d) return dateKey;
+    return new Intl.DateTimeFormat(localeInfo.value, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      weekday: "short"
+    }).format(d);
+  }
+
+  function recordLocalDateKey(value: string): string {
+    const d = new Date(value);
+    return Number.isFinite(d.getTime()) ? formatLocalDateKey(d) : "";
+  }
+
   function toggle(id: string) {
     expanded = expanded.includes(id) ? expanded.filter((v) => v !== id) : [...expanded, id];
   }
+
   let requested = $state("");
   let requestedRun = $state("");
   $effect(() => {
@@ -196,6 +235,7 @@
       requested = "";
     } else if (id !== requested) {
       requested = id;
+      selectedDate = "";
       query = {
         filter: { field: "id", operator: "eq", value: id },
         include_changes: true,
@@ -208,6 +248,7 @@
       requestedRun = "";
     } else if (!id && run !== requestedRun) {
       requestedRun = run;
+      selectedDate = "";
       query = {
         filter: { field: "run_id", operator: "eq", value: run },
         include_changes: true,
@@ -215,8 +256,34 @@
       };
     }
   });
-  const projectName = (record: WorkRecord) =>
-    context.projects.find((p) => p.id === record.project_id)?.name ?? record.project_id;
+
+  const projectName = (record: WorkRecord) => {
+    if (!record.project_id) return "";
+    return context.projects.find((p) => p.id === record.project_id)?.name ?? "";
+  };
+
+  function actorLabel(actorType: string): string {
+    if (actorType === "user") return t("issues.you");
+    if (actorType === "agent") return t("issues.agent");
+    return t("logs.system");
+  }
+
+  function actorBadgeClass(actorType: string): string {
+    if (actorType === "user") {
+      return "border-accent/25 bg-accent-subtle text-accent-text";
+    }
+    if (actorType === "agent") {
+      return "border-success/25 bg-success-subtle text-success";
+    }
+    return "border-border bg-surface-subtle text-muted";
+  }
+
+  function outcomeLabel(outcome: string): string {
+    const key = `status.${outcome}`;
+    const label = t(key);
+    return label.startsWith("status.") ? outcome : label;
+  }
+
   const actionLabel = (record: WorkRecord) => {
     const verb = record.action.split(".").at(-1) ?? "";
     const key =
@@ -258,7 +325,11 @@
           canceled: "cancel",
           cancel: "cancel",
           stopped: "stop",
-          stop: "stop"
+          stop: "stop",
+          run: "run",
+          ran: "run",
+          triggered: "run",
+          started: "run"
         } as Record<string, string>
       )[verb] ?? verb;
     const label = t(`work.${key}`);
@@ -283,22 +354,47 @@
           run: "Run"
         } as Record<string, string>
       )[record.object_type] ?? record.object_type;
-    return label.startsWith("work.") ? record.action : `${label} · ${kind || record.kind}`;
+    if (label.startsWith("work.")) return record.action;
+    const displayKind = kind || record.kind;
+    return displayKind ? t("work.actionWithKind", { verb: label, kind: displayKind }) : label;
   };
+
   function changePageSize(nextSize: number) {
     pageSize = nextSize;
     query = { ...query, limit: nextSize, offset: 0 };
   }
+
   const activeLimit = $derived(query.limit ?? pageSize);
   const totalRecords = $derived(records.data?.total ?? 0);
   const rangeStart = $derived(totalRecords > 0 ? (query.offset ?? 0) + 1 : 0);
   const rangeEnd = $derived(
-    totalRecords > 0 ? Math.min(totalRecords, (query.offset ?? 0) + (records.data?.items.length ?? 0)) : 0
+    totalRecords > 0
+      ? Math.min(totalRecords, (query.offset ?? 0) + (records.data?.items.length ?? 0))
+      : 0
   );
+
+  const groupedRecords = $derived.by(() => {
+    const items = records.data?.items ?? [];
+    if (selectedDate) {
+      return [{ dateKey: selectedDate, items }];
+    }
+    const groups: Array<{ dateKey: string; items: WorkRecord[] }> = [];
+    for (const item of items) {
+      const dateKey = recordLocalDateKey(item.occurred_at);
+      const last = groups.at(-1);
+      if (last && last.dateKey === dateKey) {
+        last.items.push(item);
+      } else {
+        groups.push({ dateKey, items: [item] });
+      }
+    }
+    return groups;
+  });
+
   const clearSummary = $derived.by(() => {
     const parts: string[] = [t("work.total", { count: totalRecords })];
     if (query.search?.trim()) parts.push(`${t("work.search")}: ${query.search.trim()}`);
-    const appliedProjectId = extractTopProjectCondition(query.filter).projectId;
+    const appliedProjectId = extractTopProjectCondition(query.filter);
     if (appliedProjectId) {
       const proj = context.projects.find((p) => p.id === appliedProjectId)?.name ?? appliedProjectId;
       parts.push(`${t("work.project")}: ${proj}`);
@@ -307,22 +403,7 @@
     if (query.until) parts.push(`${t("work.until")}: ${formatRecordTime(query.until)}`);
     return parts.join(" · ");
   });
-  function isNarrowDrawerViewport(): boolean {
-    if (typeof window === "undefined") return false;
-    if (typeof matchMedia === "function") return matchMedia("(max-width: 1100px)").matches;
-    return window.innerWidth <= 1100;
-  }
 </script>
-
-<svelte:window
-  onkeydown={(event) => {
-    if (event.key === "Escape" && showAssistant && !clearQuery && !hasOpenModal() && isNarrowDrawerViewport()) {
-      event.preventDefault();
-      event.stopPropagation();
-      showAssistant = false;
-    }
-  }}
-/>
 
 <div class="flex h-full min-h-0 flex-col" data-work-records>
   <header
@@ -334,194 +415,241 @@
     </div>
     <div class="flex gap-2">
       <Button
-        type="button" icon
-        aria-label={t("work.refresh")}
-        onclick={() => records.refetch()}><RefreshCw size={15} /></Button
-      ><Button
         type="button"
-        aria-pressed={showAssistant}
-        onclick={() => (showAssistant = !showAssistant)}
-        ><Bot size={16} />{t("work.assistant")}</Button
+        icon
+        aria-label={t("work.refresh")}
+        onclick={() => {
+          void records.refetch();
+          void heatmap.refetch();
+        }}><RefreshCw size={15} /></Button
       >
     </div>
   </header>
+
   <div class="flex min-h-0 flex-1">
     <section class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <form
-        class="grid gap-3 border-b border-border p-4"
-        onsubmit={(e) => {
-          e.preventDefault();
-          apply();
-        }}
-      >
-        <FieldGroup data-field-group="work-search">
-          <Field label={t("work.search")}><Input
-              bind:value={search}
-              placeholder={t("work.search")}
-              maxlength={500}
-            /></Field>
-          <Field label={t("work.project")}><Select bind:value={projectID}
-              ><option value="">{t("work.allProjects")}</option>{#each context.projects as p}<option
-                  value={p.id}>{p.name}</option
-                >{/each}</Select
-             ></Field>
-          {#snippet actions()}<Button type="submit" variant="primary" class="text-xs"
-             ><Search size={14} />{t("work.apply")}</Button
-          >{/snippet}
-        </FieldGroup>
-        <FieldGroup data-field-group="work-dates">
-          <Field label={t("work.from")}><DatePicker type="datetime-local" iso bind:value={from} /></Field>
-          <Field label={t("work.until")}><DatePicker type="datetime-local" iso bind:value={until} /></Field>
-        </FieldGroup>
-        {#if advanced}<div class="max-h-72 overflow-auto">
-            <WorkFilterBuilder bind:value={condition} />
-          </div>
-          <label class="flex items-center gap-2 text-xs"
-            ><Checkbox type="checkbox" bind:checked={includeChanges} />{t(
-              "work.changes"
-            )}</label
-          >{/if}
-        <div class="flex flex-wrap gap-2">
-          <Button type="button" class="text-xs" aria-expanded={advanced} onclick={() => (advanced = !advanced)}><Filter size={14} />{t("work.advanced")}</Button>
-          <Button type="button" class="text-xs" onclick={reset}>{t("work.reset")}</Button>
-          <Select
-            class="!w-auto max-w-full text-xs"
-            aria-label={t("work.saved")}
-            bind:value={selectedFilterId}
-            onchange={(e) => {
-              const f = filters.data?.items.find((f) => f.id === e.currentTarget.value);
-              if (f) load(f);
-            }}
-            ><option value="">{t("work.saved")}</option
-            >{#each filters.data?.items ?? [] as f}<option value={f.id}>{f.name}</option
-              >{/each}</Select
-          ><Input
-            class="!w-36"
-            aria-label={t("work.filterName")}
-            placeholder={t("work.filterName")}
-            bind:value={filterName}
-            maxlength={100}
-          /><Button
-            type="button"
-            disabled={!filterName.trim() || saveFilter.isPending}
-            onclick={() => saveFilter.mutate()}>{t("work.saveFilter")}</Button
-          >
-          {#if advanced}{#each filters.data?.items ?? [] as f}<Button
-                type="button"
-                class="text-2xs"
-                disabled={deleteFilter.isPending}
-                aria-label={`${t("common.delete")} ${f.name}`}
-                onclick={() => {
-                  deleteFilter.reset();
-                  pendingDeleteFilter = f;
-                }}>{f.name} ×</Button
-              >{/each}{/if}
-        </div>
-      </form>
-      {#if records.error || saveFilter.error || deleteFilter.error}<div class="p-3">
-          <ErrorNotice error={records.error ?? saveFilter.error ?? deleteFilter.error} />
-        </div>{/if}
-      <div class="flex-1 overflow-auto">
-        <table class="w-full min-w-[900px] border-collapse text-left text-xs">
-          <thead class="sticky top-0 z-10 whitespace-nowrap bg-surface-subtle text-2xs text-muted"
-            ><tr
-              ><th class="p-3"
-                ><div class="flex items-center gap-2">
-                  <Checkbox
-                    type="checkbox"
-                    checked={allPageSelected}
-                    indeterminate={somePageSelected}
-                    disabled={!pageRecordIds.length}
-                    aria-label={t("work.selected", { count: pageRecordIds.length })}
-                    onchange={(e) => toggleSelectAllPage(e.currentTarget.checked)}
-                  />
-                  <span>{t("work.detail")}</span>
-                </div></th
-              ><th class="p-3">{t("work.time")}</th><th
-                class="p-3">{t("work.action")}</th
-              ><th class="p-3">{t("work.object")}</th><th class="p-3">{t("work.project")}</th><th
-                class="p-3">{t("work.outcome")}</th
-              ><th class="p-3">{t("work.client")}</th></tr
-            ></thead
-          ><tbody>
-            {#each records.data?.items ?? [] as record (record.id)}
-              <tr
-                class="border-b border-border hover:bg-surface-subtle"
-                data-work-record={record.id}
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        <WorkHeatmap
+          data={heatmap.data}
+          {selectedDate}
+          loading={heatmap.isLoading}
+          onSelectDate={selectHeatmapDate}
+        />
+
+        <form
+          class="grid gap-3 border-b border-border px-5 py-4"
+          onsubmit={(e) => {
+            e.preventDefault();
+            apply();
+          }}
+        >
+          <FieldGroup data-field-group="work-search">
+            <Field label={t("work.search")}
+              ><Input
+                bind:value={search}
+                placeholder={t("work.search")}
+                maxlength={500}
+              /></Field
+            >
+            <Field label={t("work.project")}
+              ><Select bind:value={projectID}
+                ><option value="">{t("work.allProjects")}</option>{#each context.projects as p}<option
+                    value={p.id}>{p.name}</option
+                  >{/each}</Select
+              ></Field
+            >
+            {#snippet actions()}
+              <Button type="submit" variant="primary" class="text-xs"
+                ><Search size={14} />{t("work.apply")}</Button
               >
-                <td class="p-3"
-                  ><div class="flex items-center gap-2">
-                    <Checkbox
-                      type="checkbox"
-                      aria-label={`${t("work.selected", { count: 1 })} ${record.id}`}
-                      checked={selected.includes(record.id)}
-                      onchange={(e) =>
-                        (selected = e.currentTarget.checked
-                          ? [...selected, record.id]
-                          : selected.filter((id) => id !== record.id))}
-                    /><button
-                      type="button"
-                      class="grid size-7 cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-muted hover:bg-surface-hover hover:text-text"
-                      aria-label={`${t("work.detail")} ${record.id}`}
-                      aria-expanded={expanded.includes(record.id)}
-                      onclick={() => toggle(record.id)}
-                      >{#if expanded.includes(record.id)}<ChevronDown
-                          size={14}
-                        />{:else}<ChevronRight size={14} />{/if}</button
-                    >
-                  </div></td
+              <Button
+                type="button"
+                class="text-xs"
+                aria-expanded={advanced}
+                onclick={() => (advanced = !advanced)}
+                ><Filter size={14} />{t("work.advanced")}{#if hasAdvancedFilters}<span
+                    class="size-1.5 rounded-full bg-accent"
+                    aria-hidden="true"
+                  ></span>{/if}</Button
+              >
+            {/snippet}
+          </FieldGroup>
+          {#if advanced}
+            <div class="grid gap-3 border-t border-border/60 pt-3">
+              <FieldGroup data-field-group="work-dates">
+                <Field label={t("work.from")}
+                  ><DatePicker type="datetime-local" iso bind:value={from} /></Field
                 >
-                <td class="whitespace-nowrap p-3"
-                  ><time>{formatRecordTime(record.occurred_at)}</time></td
+                <Field label={t("work.until")}
+                  ><DatePicker type="datetime-local" iso bind:value={until} /></Field
                 >
-                <td class="p-3"
-                  ><strong class="whitespace-nowrap" title={record.action}
-                    >{actionLabel(record)}</strong
-                  ><span class="mt-1 block text-2xs text-muted"
-                    >{record.actor_type === "user"
-                      ? t("issues.you")
-                      : record.actor_type === "agent"
-                        ? t("issues.agent")
-                        : t("logs.system")}</span
-                  ></td
-                >
-                <td class="min-w-44 max-w-80 p-3"
-                  ><span class="block break-words">{record.title || record.object_type}</span><code
-                    class="text-2xs text-muted">{record.object_id}</code
-                  ></td
-                >
-                <td class="p-3">{projectName(record) || "—"}</td><td class="p-3"
-                  ><span
-                    class={record.outcome === "failed"
-                      ? "text-danger"
-                      : record.outcome === "pending"
-                        ? "text-warning"
-                        : "text-muted"}
-                    >{t(`status.${record.outcome}`).startsWith("status.")
-                      ? record.outcome
-                      : t(`status.${record.outcome}`)}</span
-                  ></td
-                >
-                <td class="p-3"
-                  ><span>{record.entry_type}</span><code
-                    class="mt-1 block text-2xs text-muted"
-                    title={`${record.client_id}\n${record.page_id}`}
-                    >{record.client_id.slice(0, 8)} / {record.page_id.slice(0, 8)}</code
-                  ></td
-                >
-              </tr>
-              {#if expanded.includes(record.id)}<tr
-                  ><td colspan="7"><WorkRecordDetail id={record.id} /></td></tr
-                >{/if}
-            {/each}
-            {#if !records.isLoading && !records.data?.items.length}<tr
-                ><td colspan="7" class="p-12 text-center text-muted">{t("work.empty")}</td></tr
-              >{/if}
-          </tbody>
-        </table>
+              </FieldGroup>
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-4">
+                  <label class="flex cursor-pointer items-center gap-2 text-xs"
+                    ><Checkbox type="checkbox" bind:checked={includeChanges} />{t(
+                      "work.changes"
+                    )}</label
+                  >
+                  <label class="flex cursor-pointer items-center gap-2 text-xs"
+                    ><Checkbox type="checkbox" bind:checked={includeNavigation} />{t(
+                      "work.navigation"
+                    )}</label
+                  >
+                </div>
+                <Button type="button" class="text-xs" onclick={reset}>{t("work.reset")}</Button>
+              </div>
+            </div>
+          {/if}
+        </form>
+
+        {#if records.error}
+          <div class="px-5 pt-3">
+            <ErrorNotice error={records.error} />
+          </div>
+        {/if}
+
+        <div class="px-5 py-4">
+          {#if selectedDate}
+            <div
+              class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent/30 bg-accent-subtle px-3.5 py-2.5 text-xs"
+              data-work-selected-day
+            >
+              <div class="flex items-center gap-2 font-medium text-text">
+                <Calendar size={14} class="shrink-0 text-accent" aria-hidden="true" />
+                <span>{t("work.heatmap.selectedDay", { date: selectedDate, count: totalRecords })}</span>
+              </div>
+              <Button
+                type="button"
+                controlSize="sm"
+                variant="ghost"
+                onclick={() => selectHeatmapDate("")}
+              >
+                <X size={13} />{t("work.heatmap.clearDate")}
+              </Button>
+            </div>
+          {/if}
+
+          {#if !records.isLoading && !records.data?.items.length}
+            <div class="rounded-md border border-border bg-surface px-6 py-12 text-center text-xs text-muted">
+              {t("work.empty")}
+            </div>
+          {:else}
+            <div class="grid gap-5">
+              {#each groupedRecords as group (group.dateKey || "unknown")}
+                <section class="grid gap-2">
+                  {#if !selectedDate && group.dateKey}
+                    <div class="flex items-center gap-2 px-1 text-xs">
+                      <h2 class="font-semibold text-text">{formatDateHeading(group.dateKey)}</h2>
+                      <span class="rounded-full bg-surface-subtle px-2 py-0.5 text-2xs tabular-nums text-muted">
+                        {t("work.heatmap.dayGroupCount", { count: group.items.length })}
+                      </span>
+                    </div>
+                  {/if}
+
+                  <div class="grid gap-2">
+                    {#each group.items as record (record.id)}
+                      {@const isExpanded = expanded.includes(record.id)}
+                      {@const projName = projectName(record)}
+                      {@const isAlertOutcome =
+                        record.outcome === "failed" || record.outcome === "pending"}
+                      <article
+                        class="overflow-hidden rounded-md border border-border bg-surface transition-colors hover:border-border-strong"
+                        data-work-record={record.id}
+                      >
+                        <div class="flex items-start justify-between gap-3 px-4 py-3">
+                          <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
+                              <span
+                                class={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-2xs font-medium leading-none ${actorBadgeClass(
+                                  record.actor_type
+                                )}`}
+                              >
+                                {actorLabel(record.actor_type)}
+                              </span>
+                              <span class="text-secondary" title={record.action}>
+                                {actionLabel(record)}
+                              </span>
+                              {#if record.title}
+                                <span class="break-words font-medium text-text">
+                                  {record.title}
+                                </span>
+                              {/if}
+                            </div>
+
+                            <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs text-muted">
+                              <time
+                                class="tabular-nums"
+                                datetime={record.occurred_at}
+                                title={formatRecordTime(record.occurred_at)}
+                              >
+                                {group.dateKey && !selectedDate
+                                  ? formatRecordClock(record.occurred_at)
+                                  : formatRecordTime(record.occurred_at)}
+                              </time>
+                              {#if projName}
+                                <span class="inline-flex items-center rounded bg-surface-subtle px-1.5 py-0.5 text-secondary">
+                                  {projName}
+                                </span>
+                              {/if}
+                              {#if isAlertOutcome}
+                                <span
+                                  class={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
+                                    record.outcome === "failed"
+                                      ? "bg-danger-subtle text-danger"
+                                      : "bg-warning-subtle text-warning"
+                                  }`}
+                                >
+                                  {outcomeLabel(record.outcome)}
+                                </span>
+                              {:else}
+                                <span class="inline-flex items-center gap-1 text-muted">
+                                  <span
+                                    class="inline-block size-1.5 rounded-full bg-success/70"
+                                    aria-hidden="true"
+                                  ></span>
+                                  {outcomeLabel(record.outcome)}
+                                </span>
+                              {/if}
+                            </div>
+                          </div>
+
+                          <div class="flex shrink-0 items-center gap-2 pt-0.5">
+                            <Button
+                              type="button"
+                              controlSize="sm"
+                              variant="ghost"
+                              aria-label={`${t("work.detail")} ${record.id}`}
+                              aria-expanded={isExpanded}
+                              onclick={() => toggle(record.id)}
+                            >
+                              {#if isExpanded}
+                                <ChevronDown size={13} />
+                              {:else}
+                                <ChevronRight size={13} />
+                              {/if}
+                              <span>{t("work.detail")}</span>
+                            </Button>
+                          </div>
+                        </div>
+
+                        {#if isExpanded}
+                          <div class="border-t border-border">
+                            <WorkRecordDetail id={record.id} />
+                          </div>
+                        {/if}
+                      </article>
+                    {/each}
+                  </div>
+                </section>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
+
       <footer
-        class="flex flex-wrap items-center justify-between gap-2 border-t border-border p-3 text-xs"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3 text-xs"
       >
         <div class="flex flex-wrap items-center gap-2">
           <span>
@@ -529,13 +657,7 @@
             {#if totalRecords > 0}
               <span class="tabular-nums text-muted">({rangeStart}–{rangeEnd} / {totalRecords})</span>
             {/if}
-            · {t("work.selected", { count: selected.length })}
           </span>
-          {#if selected.length > 0}
-            <Button type="button" controlSize="sm" variant="ghost" onclick={() => (selected = [])}>
-              {t("work.reset")}
-            </Button>
-          {/if}
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <Select
@@ -550,7 +672,8 @@
             <option value="100">100</option>
           </Select>
           <Button
-            type="button" variant="danger"
+            type="button"
+            variant="danger"
             disabled={!totalRecords}
             onclick={() => {
               clear.reset();
@@ -559,7 +682,8 @@
           ><Button
             type="button"
             disabled={!query.offset}
-            onclick={() => (query = { ...query, offset: Math.max(0, (query.offset ?? 0) - activeLimit) })}
+            onclick={() =>
+              (query = { ...query, offset: Math.max(0, (query.offset ?? 0) - activeLimit) })}
             >{t("work.previous")}</Button
           ><Button
             type="button"
@@ -570,21 +694,9 @@
         </div>
       </footer>
     </section>
-    {#if showAssistant}
-      <div
-        role="presentation"
-        aria-hidden="true"
-        class="fixed inset-0 z-40 hidden bg-backdrop max-[1100px]:block"
-        onclick={() => (showAssistant = false)}
-      ></div>
-      <div
-        class="w-[360px] shrink-0 max-[1100px]:fixed max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 max-[1100px]:w-[min(100vw,420px)] max-[1100px]:shadow-xl"
-      >
-        <WorkAssistant {query} {selected} onClose={() => (showAssistant = false)} />
-      </div>
-    {/if}
   </div>
 </div>
+
 {#if clearQuery}<ConfirmDialog
     title={`${t("work.clear")} · ${clearSummary}`}
     description={t("work.clearHint")}
@@ -593,13 +705,4 @@
     error={clear.error}
     onConfirm={() => clear.mutate()}
     onCancel={() => (clearQuery = null)}
-  />{/if}
-{#if pendingDeleteFilter}<ConfirmDialog
-    title={`${t("common.delete")} · ${pendingDeleteFilter.name}`}
-    description={t("common.confirmDelete")}
-    confirmLabel={t("common.delete")}
-    busy={deleteFilter.isPending}
-    error={deleteFilter.error}
-    onConfirm={() => { if (pendingDeleteFilter) deleteFilter.mutate(pendingDeleteFilter.id); }}
-    onCancel={() => (pendingDeleteFilter = null)}
   />{/if}

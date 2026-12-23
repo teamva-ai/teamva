@@ -15,14 +15,14 @@
     FolderKanban,
     GitCompareArrows,
     GitFork,
-    Home,
     Menu,
     MessageSquareText,
     PackageOpen,
     Plus,
     Server,
     Settings as SettingsIcon,
-    Settings2
+    Settings2,
+    Sparkles
   } from "lucide-svelte";
   import { tick } from "svelte";
   import { applyUserLocalePreference, changeLocale, localeInfo, t } from "../lib/i18n.svelte";
@@ -41,7 +41,7 @@
   import { applyTheme, subscribeTheme } from "../lib/theme";
   import { preferredProjectId } from "../lib/projectSelection";
   import { queryClient } from "../lib/query";
-  import { location } from "../lib/router.svelte";
+  import { location, navigate } from "../lib/router.svelte";
   import { confirmProjectChange } from "../lib/unsavedChanges.svelte";
   import { onboardingOverlay, requestOnboarding } from "../lib/onboardingOverlay.svelte";
   import { observeWorkProject, flushWorkNavigation } from "../lib/workNavigation";
@@ -68,15 +68,12 @@
   import StatusBadge from "../components/StatusBadge.svelte";
   import GlobalSearch from "../components/GlobalSearch.svelte";
   import PendingApprovals from "../components/PendingApprovals.svelte";
-  import QuickApprovalControl from "../components/QuickApprovalControl.svelte";
-  import FeatureTours from "../components/FeatureTours.svelte";
   import { provideConsoleContext, type ConsoleContext } from "./shared.svelte";
   import Workbench from "./Workbench.svelte";
   import Issues from "./Issues.svelte";
   import Conversations from "./Conversations.svelte";
   import Agents from "./Agents.svelte";
   import LocalSkills from "./LocalSkills.svelte";
-  import ProgrammingTools from "./ProgrammingTools.svelte";
   import Resources from "./Resources.svelte";
   import Memories from "./Memories.svelte";
   import Schedules from "./Schedules.svelte";
@@ -99,6 +96,12 @@
   $effect(() => {
     if (location.path === "/changes" && !ChangesComponent) {
       void loadChanges();
+    }
+  });
+
+  $effect(() => {
+    if (location.path === "/programming-tools") {
+      navigate("/settings?tab=cli", { replace: true });
     }
   });
 
@@ -326,8 +329,8 @@
     context.preferencesSaving = savePreferences.isPending;
   });
 
+  const homeNav = $derived({ to: "/workbench", icon: Sparkles, label: t("onboarding.navHome") });
   const coreNav = $derived([
-    { to: "/workbench", icon: Home, label: t("onboarding.navHome") },
     { to: "/issues", icon: MessageSquareText, label: t("shell.issues") },
     { to: "/conversations", icon: GitFork, label: t("shell.conversations") },
     { to: "/changes", icon: GitCompareArrows, label: t("shell.changes") }
@@ -347,6 +350,8 @@
     { to: "/work-records", icon: ActivityIcon, label: t("work.title") },
     { to: "/settings", icon: SettingsIcon, label: t("shell.settings") }
   ]);
+  const mobilePrimaryNav = $derived([homeNav, ...coreNav, projectConfigNav[0]]);
+  const mobileMoreNav = $derived([...localNav, ...projectConfigNav.slice(1), ...globalNav]);
   const hasAnyConfiguredAgent = $derived(
     (agents.data ?? []).some((item) => Boolean(item.agent_service_id && item.model))
   );
@@ -538,7 +543,7 @@
   }
   const knownRoute = $derived(
     location.path === "/programming-tools" ||
-    [...projectNav, ...localNav, ...globalNav].some((item) => item.to === location.path)
+    [homeNav, ...projectNav, ...localNav, ...globalNav].some((item) => item.to === location.path)
   );
 </script>
 
@@ -587,14 +592,6 @@
         </Link>
         <div class="flex shrink-0 items-center gap-1" style="--wails-draggable: no-drag">
           <PendingApprovals />
-          <QuickApprovalControl
-            mode={context.preferences.approval_mode ?? "full_access"}
-            onChangeMode={updatePreferences}
-          />
-          <FeatureTours userId={me.data.id} path={location.path}
-            autoOpen={false}
-            enabled={Boolean(project) && onboardingStatus.isSuccess && !onboardingOverlay.requested && !projectOpen && !moreOpen &&
-              !(onboardingStatus.data?.needed && (location.path === "/workbench" || location.path === "/"))} />
         </div>
       </div>
       <div class="flex min-w-0 items-center justify-center" style="--wails-draggable: no-drag">
@@ -623,16 +620,28 @@
       class="flex min-w-0 flex-col justify-between overflow-hidden border-r border-border bg-surface-subtle px-3 py-4 max-md:hidden [grid-area:sidebar]"
     >
       <div class="min-h-0 overflow-y-auto overflow-x-hidden">
-        <div class="mb-5 grid gap-1">
-          <div
-            class="flex min-h-9 w-full items-center gap-2 px-2.5 text-sm font-semibold text-text"
+        <div class="mb-3 grid gap-2">
+          <NavLink
+            to={homeNav.to}
+            class="flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-sm border border-transparent px-3 text-left text-sm font-medium text-secondary hover:bg-surface-hover hover:text-text"
+            activeClass="border-border bg-surface font-semibold !text-text shadow-[inset_3px_0_0_0_var(--color-accent),0_1px_2px_var(--color-shadow)]"
           >
-            <Server size={15} class="shrink-0 text-muted" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate text-left"
-              >{computer?.name ?? t("shell.localComputer")}</span
-            >
-          </div>
+            {#snippet children(_state)}
+              <homeNav.icon size={17} aria-hidden="true" />
+              <span class="min-w-0 truncate">{homeNav.label}</span>
+            {/snippet}
+          </NavLink>
           <div class="mx-2 h-px bg-border" aria-hidden="true"></div>
+          {#if computerItems.length > 1}
+            <div
+              class="flex min-h-9 w-full items-center gap-2 px-2.5 text-sm font-semibold text-text"
+            >
+              <Server size={15} class="shrink-0 text-muted" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate text-left"
+                >{computer?.name ?? t("shell.localComputer")}</span
+              >
+            </div>
+          {/if}
           <button
             class="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent pl-2.5 pr-3.5 text-sm text-text-secondary transition-colors hover:bg-surface-hover hover:text-text disabled:pointer-events-none disabled:opacity-50 disabled:hover:bg-transparent"
             type="button"
@@ -752,14 +761,14 @@
         </div>
       {/if}
       <div
-        class="min-h-0 flex-1 {location.path === '/inspirations' ||
+        class="min-h-0 flex-1 {location.path === '/workbench' ||
+        location.path === '/inspirations' ||
         location.path === '/work-records' ||
         location.path === '/issues' ||
         location.path === '/conversations' ||
         location.path === '/changes' ||
         location.path === '/agents' ||
         location.path === '/skills' ||
-        location.path === '/programming-tools' ||
         location.path === '/resources' ||
         location.path === '/memories' ||
         location.path === '/schedules'
@@ -783,7 +792,6 @@
         >
         <Route path="/agents"><Agents /></Route>
         <Route path="/skills"><LocalSkills /></Route>
-        <Route path="/programming-tools"><ProgrammingTools /></Route>
         <Route path="/resources"
           >{#key selectedProjectId}<Resources />{/key}</Route
         >
@@ -809,7 +817,7 @@
       class="hidden grid-cols-6 border-t border-border bg-surface pb-[env(safe-area-inset-bottom)] max-md:grid [grid-area:mobile-nav]"
       aria-label={t("shell.projectNav")}
     >
-      {#each projectNav.slice(0, 5) as item (item.to)}
+      {#each mobilePrimaryNav as item (item.to)}
         <NavLink
           to={item.to}
           ariaLabel={item.label}
@@ -868,7 +876,7 @@
             >{/if}
         </div>
         <div class="grid grid-cols-2 gap-1">
-          {#each [...localNav, ...projectNav.slice(5), ...globalNav] as item (item.to)}
+          {#each mobileMoreNav as item (item.to)}
             <NavLink
               to={item.to}
               ariaLabel={item.label}

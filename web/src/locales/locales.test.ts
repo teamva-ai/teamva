@@ -10,6 +10,8 @@ import esES from "./es-ES.json";
 import ptBR from "./pt-BR.json";
 import ruRU from "./ru-RU.json";
 import { issueWorkTranslations } from "./issueWork";
+import { personalAssistantTranslations } from "./personalAssistant";
+import { workHeatmapTranslations, workTranslations } from "./work";
 import {
   composerToolsTranslations,
   contextUsageTranslations,
@@ -85,12 +87,15 @@ describe("locale resources", () => {
     expect(zhTW.changes.description).not.toContain("絕對路徑");
   });
 
-  it("keeps contextUsage, quickApproval, composerTools, and gitOps symmetric across all nine locales", () => {
+  it("keeps contextUsage, quickApproval, composerTools, gitOps, and personalAssistant symmetric across all nine locales", () => {
     for (const bundle of [
       contextUsageTranslations,
       quickApprovalTranslations,
       composerToolsTranslations,
-      gitOpsTranslations
+      gitOpsTranslations,
+      personalAssistantTranslations,
+      workTranslations,
+      workHeatmapTranslations
     ]) {
       const ref = bundle["en-US"];
       expect(Object.keys(bundle)).toHaveLength(9);

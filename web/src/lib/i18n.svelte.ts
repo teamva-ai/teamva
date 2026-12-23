@@ -7,7 +7,7 @@ import frFR from "../locales/fr-FR.json";
 import esES from "../locales/es-ES.json";
 import ptBR from "../locales/pt-BR.json";
 import ruRU from "../locales/ru-RU.json";
-import { workTranslations } from "../locales/work";
+import { workHeatmapTranslations, workTranslations } from "../locales/work";
 import { inspirationTranslations } from "../locales/inspirations";
 import { onboardingTranslations } from "../locales/onboarding";
 import { controlTranslations } from "../locales/controls";
@@ -21,6 +21,7 @@ import { directoryPickerTranslations } from "../locales/directoryPicker";
 import { gitAuthorizationTranslations } from "../locales/gitAuthorization";
 import { goalBudgetTranslations } from "../locales/goalBudget";
 import { issueWorkTranslations } from "../locales/issueWork";
+import { personalAssistantTranslations } from "../locales/personalAssistant";
 import {
   composerToolsTranslations,
   contextUsageTranslations,
@@ -73,7 +74,10 @@ const resources: Record<SupportedLocale, Dictionary> = {
   "ru-RU": ruRU
 };
 for (const locale of SUPPORTED_LOCALES) {
-  resources[locale].work = workTranslations[locale];
+  resources[locale].work = {
+    ...workTranslations[locale],
+    heatmap: workHeatmapTranslations[locale]
+  };
   resources[locale].inspirations = inspirationTranslations[locale];
   resources[locale].onboarding = onboardingTranslations[locale];
   resources[locale].controls = controlTranslations[locale];
@@ -93,6 +97,7 @@ for (const locale of SUPPORTED_LOCALES) {
   resources[locale].composerTools = composerToolsTranslations[locale];
   resources[locale].notifications = notificationsTranslations[locale];
   resources[locale].gitOps = gitOpsTranslations[locale];
+  (resources[locale].workbench as Dictionary).personal = personalAssistantTranslations[locale];
 }
 
 function deepGet(dict: unknown, key: string): string | undefined {

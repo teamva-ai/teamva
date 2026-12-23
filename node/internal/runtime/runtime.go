@@ -1181,7 +1181,11 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 			workspaceScopeHash = "work-assistant-read-only-v1"
 			workspaceErr = os.MkdirAll(workspace, 0o700)
 			if workspaceErr == nil {
-				workspaceErr = writeRuntimeFileAtomically(workspace, "AGENTS.md", []byte("# Work history assistant\nOnly use the supplied read-only work history tools. This is an isolated IPC workspace, not a project. Never inspect unrelated files or modify business data.\n"))
+				agentsMD := []byte("# Work history assistant\nOnly use the supplied read-only work history tools. This is an isolated IPC workspace, not a project. Never inspect unrelated files or modify business data.\n")
+				if payload.AssistantScope == "personal" {
+					agentsMD = []byte("# Personal assistant\nUse the supplied Teamva Personal Assistant MCP tools to inspect and manage the workspace across projects. This is an isolated IPC workspace, not a project directory. Never inspect unrelated files.\n")
+				}
+				workspaceErr = writeRuntimeFileAtomically(workspace, "AGENTS.md", agentsMD)
 			}
 		} else {
 			workspace, writableRepositories, workspaceScopeHash, workspaceErr = r.prepareProjectWorkspaceWithSalt(payload.ProjectID, workspaceSalt, effectiveRepositories)
@@ -1368,6 +1372,7 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 			broker := NewToolBroker(r.currentToolCaller(), payload.RunID, payload.IssueID,
 				payload.IssueAgentInstanceID, payload.AgentID)
 			broker.workAssistant = payload.AssistantSessionID != ""
+			broker.personalAssistant = payload.AssistantSessionID != "" && payload.AssistantScope == "personal"
 			mcpReadOnly := request.ReadOnly && !payload.PlanMode
 			var mcpHostErr error
 			if (payload.IssueID != "" || payload.AssistantSessionID != "") && metadata.Supports("mcp_tools") {
@@ -1431,7 +1436,9 @@ func (r *Runtime) execute(ctx context.Context, command nodeprotocol.CommandEnvel
 				}
 			}
 			if mcpHost != nil && strings.TrimSpace(request.Prompt) != "" {
-				if payload.AssistantSessionID != "" {
+				if broker.personalAssistant {
+					request.Prompt += "\n\n" + personalAssistantMCPToolsMarkdown()
+				} else if payload.AssistantSessionID != "" {
 					request.Prompt += "\n\n" + workMCPToolsMarkdown()
 				} else {
 					request.Prompt += "\n\n" + issueMCPToolsMarkdown(payload.AgentID, mcpReadOnly)

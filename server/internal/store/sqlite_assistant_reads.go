@@ -24,8 +24,66 @@ func decodeAssistantTool(payload map[string]any, target any) error {
 	return nil
 }
 
-// ValidateAssistantToolScope enforces strict per-session read tool isolation
-// between work_history and inspirations assistant sessions.
+// IsPersonalAssistantTool reports whether tool is part of the Personal Assistant
+// cross-project tool contract.
+func IsPersonalAssistantTool(tool string) bool {
+	switch tool {
+	case "workspace_overview",
+		"projects_list",
+		"issues_list",
+		"issue_detail",
+		"runs_list",
+		"run_events_read",
+		"agents_list",
+		"providers_list",
+		"schedules_list",
+		"resources_list",
+		"memories_list",
+		"inspirations_list",
+		"inspiration_list",
+		"inspiration_get",
+		"work_records_query",
+		"work_records_list",
+		"work_record_get",
+		"work_history_read",
+		"approvals_list",
+		"preferences_get",
+		"project_create",
+		"project_update",
+		"issue_create",
+		"issue_update",
+		"issue_comment_post",
+		"agent_create",
+		"agent_update",
+		"schedule_create",
+		"schedule_update",
+		"schedule_toggle",
+		"schedule_run_now",
+		"resource_add",
+		"memory_create",
+		"memory_update",
+		"memory_archive",
+		"memory_restore",
+		"inspiration_create",
+		"inspiration_update",
+		"preferences_update",
+		"provider_configure",
+		"approval_decide",
+		"project_delete",
+		"agent_delete",
+		"resource_delete",
+		"schedule_delete",
+		"inspiration_delete",
+		"work_records_clear",
+		"run_stop":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateAssistantToolScope enforces strict per-session tool isolation
+// across work_history, inspirations, and personal assistant sessions.
 func ValidateAssistantToolScope(scope, tool string) error {
 	switch domain.AssistantScope(scope) {
 	case domain.AssistantInspirations:
@@ -42,6 +100,11 @@ func ValidateAssistantToolScope(scope, tool string) error {
 		default:
 			return domain.Forbidden("assistant_scope_forbidden", "工作记录助手会话仅允许检索工作记录与历史")
 		}
+	case domain.AssistantPersonal:
+		if IsPersonalAssistantTool(tool) {
+			return nil
+		}
+		return domain.Forbidden("assistant_scope_forbidden", "个人助理会话不允许调用该工具")
 	default:
 		return domain.Forbidden("assistant_scope_forbidden", "助手会话作用域无效")
 	}
@@ -190,8 +253,11 @@ func (s *SQLite) readAssistantHistory(ctx context.Context, userID string, reques
 			assistantMessageSelect+` WHERE m.session_id = ? ORDER BY m.created_at,m.id`,
 			[]any{session.ID}, scanAssistantMessage)
 		url := "/work-records?session=" + session.ID
-		if session.Scope == domain.AssistantInspirations {
+		switch session.Scope {
+		case domain.AssistantInspirations:
 			url = "/inspirations?session=" + session.ID
+		case domain.AssistantPersonal:
+			url = "/workbench?session=" + session.ID
 		}
 		return map[string]any{"link": WorkLink{Kind: "assistant", ID: session.ID, Title: session.Title, URL: url}, "messages": messages, "page": page}, err
 	case "message":

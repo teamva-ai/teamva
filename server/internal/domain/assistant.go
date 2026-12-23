@@ -7,11 +7,12 @@ type AssistantScope string
 const (
 	AssistantWorkHistory  AssistantScope = "work_history"
 	AssistantInspirations AssistantScope = "inspirations"
+	AssistantPersonal     AssistantScope = "personal"
 )
 
 func (scope AssistantScope) Validate() error {
 	switch scope {
-	case AssistantWorkHistory, AssistantInspirations:
+	case AssistantWorkHistory, AssistantInspirations, AssistantPersonal:
 		return nil
 	default:
 		return Invalid("助手会话范围无效")

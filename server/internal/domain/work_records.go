@@ -63,6 +63,18 @@ type WorkPage struct {
 	Items []WorkRecord `json:"items"`
 	Total int          `json:"total"`
 }
+type WorkHeatmapDay struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+type WorkHeatmap struct {
+	Days          []WorkHeatmapDay `json:"days"`
+	Total         int              `json:"total"`
+	ActiveDays    int              `json:"active_days"`
+	CurrentStreak int              `json:"current_streak"`
+	StartDate     string           `json:"start_date"`
+	EndDate       string           `json:"end_date"`
+}
 type WorkFilter struct {
 	ID    string    `json:"id"`
 	Name  string    `json:"name"`

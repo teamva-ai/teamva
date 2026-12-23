@@ -38,8 +38,9 @@
   import { location, navigate, registerNavigationGuard, setQueryParam } from "../lib/router.svelte";
   import { requestOnboarding } from "../lib/onboardingOverlay.svelte";
   import { toastError, toastSuccess } from "../lib/toast.svelte";
-  const activeTab = $derived(new URLSearchParams(location.search).get("tab") ?? "general");
-  const settingsTabs = ["general", "cli", "relay", "logs"] as const;
+  const rawTab = $derived(new URLSearchParams(location.search).get("tab") ?? "general");
+  const activeTab = $derived(rawTab === "relay" ? "remote" : rawTab);
+  const settingsTabs = ["general", "cli", "remote", "logs"] as const;
   function handleSettingsTabKeydown(event: KeyboardEvent) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -388,11 +389,13 @@
         }
         if (preferenceQueue.failed || accessQueue.failed) {
           toastError(t("settingsAutoSave.failed"));
+          const targetTab = preferenceQueue.failed ? "general" : "remote";
           const selector = preferenceQueue.failed ? "[data-preferences-autosave]" : "[data-access-autosave]";
-          if (activeTab !== "general") {
-            // Switch back to the general tab without re-entering confirmNavigation.
+          if (activeTab !== targetTab) {
+            // Switch back to the failed section's tab without re-entering confirmNavigation.
             const params = new URLSearchParams(location.search);
-            params.delete("tab");
+            if (targetTab === "general") params.delete("tab");
+            else params.set("tab", targetTab);
             const search = params.toString();
             const next = window.location.pathname + (search ? `?${search}` : "");
             window.history.replaceState({}, "", next);
@@ -461,19 +464,24 @@
     }, 3_000);
   }
 
-  let dismissedError = $state<unknown>(null);
+  let dismissedGeneralError = $state<unknown>(null);
+  let dismissedRemoteError = $state<unknown>(null);
   const computerUseInlineError = $derived(
     computerUseError ?? computerUseStatus.error ?? installComputerUse.error ?? null
   );
-  const error = $derived(
-    preferenceError ??
-      networkAccess.error ??
-      accessError
+  const visibleGeneralError = $derived(
+    preferenceError && preferenceError !== dismissedGeneralError ? preferenceError : null
   );
-  const visibleGeneralError = $derived(error && error !== dismissedError ? error : null);
+  const remoteError = $derived(networkAccess.error ?? accessError);
+  const visibleRemoteError = $derived(
+    remoteError && remoteError !== dismissedRemoteError ? remoteError : null
+  );
   function dismissGeneralError() {
-    dismissedError = error;
+    dismissedGeneralError = preferenceError;
     computerUseError = null;
+  }
+  function dismissRemoteError() {
+    dismissedRemoteError = remoteError;
   }
 </script>
 
@@ -509,16 +517,16 @@
     onclick={() => setQueryParam("tab", "cli")}>{t("onboarding.settingsTab")}</button
   >
   <button
-    id="settings-tab-relay"
+    id="settings-tab-remote"
     type="button"
     role="tab"
-    tabindex={activeTab === "relay" ? 0 : -1}
-    aria-selected={activeTab === "relay"}
-    class="shrink-0 cursor-pointer border-b-2 px-4 py-3 text-sm transition-colors {activeTab === 'relay'
+    tabindex={activeTab === "remote" ? 0 : -1}
+    aria-selected={activeTab === "remote"}
+    class="shrink-0 cursor-pointer border-b-2 px-4 py-3 text-sm transition-colors {activeTab === 'remote'
       ? 'border-accent font-medium text-accent'
       : 'border-transparent text-muted hover:text-text'}"
     onkeydown={handleSettingsTabKeydown}
-    onclick={() => setQueryParam("tab", "relay")}>{t("settings.relayTab")}</button
+    onclick={() => setQueryParam("tab", "remote")}>{t("settings.networkAccess")}</button
   >
   <button
     id="settings-tab-logs"
@@ -535,9 +543,166 @@
 </div>
 {#if activeTab === "logs"}
   <div role="tabpanel"><Logs embedded /></div>
-{:else if activeTab === "relay"}
+{:else if activeTab === "remote"}
   <div role="tabpanel" class="grid min-w-0 bg-surface px-5 max-md:px-4">
-    <RelaySettingsPanel />
+    {#if visibleRemoteError}
+      <div class="flex items-start gap-2 border-b border-border py-3">
+        <div class="min-w-0 flex-1"><ErrorNotice error={visibleRemoteError} /></div>
+        <Button
+          type="button"
+          controlSize="sm"
+          variant="ghost"
+          icon
+          aria-label={t("common.close")}
+          onclick={dismissRemoteError}
+        ><X size={14} /></Button>
+      </div>
+    {/if}
+    <section class="py-5">
+      <div class="mb-4 flex items-start justify-between gap-4">
+        <div>
+          <h2 class="mb-1 flex items-center gap-2 text-md font-semibold tracking-[-0.01em]">
+            <Wifi size={15} class="text-accent" />{t("settings.networkAccess")}
+          </h2>
+          <p class="max-w-[640px] text-pretty text-sm leading-[1.5] text-text-secondary">
+            {t("settings.networkAccessDesc")}
+          </p>
+        </div>
+        <span
+          class="shrink-0 rounded-full border border-border px-2 py-0.5 text-2xs font-medium {networkAccess
+            .data?.external_access
+            ? 'text-success'
+            : 'text-muted'}"
+        >
+          {networkAccess.data?.external_access
+            ? t("settings.networkAccessEnabled")
+            : t("settings.networkAccessDisabled")}
+        </span>
+      </div>
+
+      {#if networkAccess.isLoading}
+        <p class="text-2xs text-muted">
+          <LoaderCircle size={12} class="mr-1 inline animate-spin" />{t("common.loading")}
+        </p>
+      {:else if networkAccess.data}
+        {#if !networkAccess.data?.external_access}
+          <p class="mb-3 text-2xs leading-relaxed text-muted">
+            {t("settings.networkAccessDisabledHint")}
+          </p>
+        {:else}
+          <ul class="mb-3 grid gap-1">
+            {#each networkAccess.data.external_urls as url (url)}
+              <li class="flex items-center gap-2">
+                <code
+                  class="min-w-0 flex-1 select-text break-all rounded-sm border border-border bg-surface-subtle px-2 py-1 text-2xs"
+                  >{url}</code
+                >
+                <Button
+                  icon
+                  controlSize="sm"
+                  type="button"
+                  aria-label={copiedUrl === url ? t("settings.networkAccessCopied") : t("settings.networkAccessCopy")}
+                  title={copiedUrl === url ? t("settings.networkAccessCopied") : t("settings.networkAccessCopy")}
+                  onclick={() => void copyText(url)}
+                >
+                  {#if copiedUrl === url}<Check size={12} class="text-success" />{:else}<Copy size={12} />{/if}
+                </Button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+
+        {#if networkAccess.data.listen_error}<p role="alert" class="mb-3 text-2xs text-warning">
+            {t("settings.networkAccessListenError")}
+          </p>{/if}
+        {#if !networkAccess.data.can_manage}<p class="mb-3 text-2xs text-muted">
+            {t("settings.networkAccessLocalOnly")}
+          </p>{/if}
+        <form
+          class="grid max-w-[640px] gap-3"
+          onsubmit={(event) => {
+            event.preventDefault();
+            commitPassword();
+          }}
+        >
+          <label class="flex cursor-pointer items-center gap-3 text-sm font-medium">
+            <Switch
+              type="checkbox"
+              role="switch"
+              checked={accessEnabled}
+              onchange={(event) => toggleAccess(event.currentTarget.checked)}
+              disabled={!networkAccess.data.can_manage}
+            />
+            {t("settings.networkAccessToggle")}
+          </label>
+          <div class="text-sm text-text-secondary">
+            {t("settings.networkAccessPort")}：<code>{networkAccess.data.port}</code>
+            <p class="mt-1 text-2xs text-muted">{t("settings.networkAccessPortHint")}</p>
+          </div>
+          <Field
+            label={t("settings.networkAccessPassword")}
+            hint={t("settingsAutoSave.passwordHint")}
+          >
+            <div class="flex items-center gap-2" onfocusout={passwordFocusOut}>
+              <Input
+                type={accessPasswordVisible ? "text" : "password"}
+                bind:value={accessPassword}
+                oninput={() => { accessValidation = false; }}
+                onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitPassword(); } }}
+                autocomplete="new-password"
+                spellcheck={false}
+                maxlength={72}
+                placeholder={networkAccess.data.password_set
+                  ? t("settings.networkAccessPasswordKeep")
+                  : ""}
+                aria-label={t("settings.networkAccessPassword")}
+                disabled={!networkAccess.data.can_manage}
+                class="min-w-0 flex-1"
+              />
+              <Button
+                icon
+                controlSize="md"
+                type="button"
+                aria-label={accessPasswordVisible
+                  ? t("settings.networkAccessHide")
+                  : t("settings.networkAccessShow")}
+                title={accessPasswordVisible
+                  ? t("settings.networkAccessHide")
+                  : t("settings.networkAccessShow")}
+                onpointerdown={(event) => event.preventDefault()}
+                onclick={() => (accessPasswordVisible = !accessPasswordVisible)}
+                >{#if accessPasswordVisible}<EyeOff size={14} />{:else}<Eye
+                    size={14}
+                  />{/if}</Button
+              >
+              <Button
+                controlSize="md"
+                type="button"
+                disabled={!networkAccess.data.can_manage || !accessPassword || accessStatus === "saving"}
+                onpointerdown={(event) => event.preventDefault()}
+                onclick={commitPassword}
+              >{t("work.apply")}</Button>
+            </div>
+          </Field>
+          {#if accessValidation}<p role="alert" class="text-2xs text-warning">{t("settingsAutoSave.passwordInvalid")}</p>
+          {:else if accessEnabled && !networkAccess.data.password_set && accessStatus !== "saving"}<p role="status" class="text-2xs text-muted">{t("settingsAutoSave.passwordPending")}</p>{/if}
+          {#if accessNotice}<p class="text-2xs text-muted">{accessNotice}</p>{/if}
+          <p class="text-2xs leading-relaxed text-warning">{t("settings.networkAccessWarning")}</p>
+          <div class="flex flex-wrap items-center justify-end gap-3" aria-live="polite" data-access-autosave>
+            {#if accessStatus === "saving"}<span role="status" class="text-2xs text-muted">{t("settingsAutoSave.saving")}</span>
+            {:else if accessStatus === "saved" && !accessPassword}<span role="status" class="text-2xs text-success">{t("settingsAutoSave.saved")}</span>
+            {:else if accessStatus === "error"}<span role="status" class="text-2xs text-warning">{t("settingsAutoSave.failed")}</span>
+              {#if networkAccess.data.can_manage}<Button type="button" onclick={retryAccess}>{t("settingsAutoSave.retry")}</Button>{/if}
+            {:else if networkAccess.data.listen_error && networkAccess.data.can_manage}
+              <Button type="button" onclick={() => accessQueue.enqueue({ enabled: accessEnabled, password: "" })}>{t("settingsAutoSave.retry")}</Button>
+            {/if}
+          </div>
+        </form>
+      {/if}
+    </section>
+    <div class="border-t border-border">
+      <RelaySettingsPanel />
+    </div>
   </div>
 {:else if activeTab === "cli"}
   <div role="tabpanel" class="grid gap-5 bg-surface px-5 py-5 max-md:px-4">
@@ -792,149 +957,6 @@
             <ErrorNotice error={computerUseInlineError} />
           </div>
         {/if}
-      {/if}
-    </section>
-
-    <section class="border-t border-border py-5">
-      <div class="mb-4 flex items-start justify-between gap-4">
-        <div>
-          <h2 class="mb-1 flex items-center gap-2 text-md font-semibold tracking-[-0.01em]">
-            <Wifi size={15} class="text-accent" />{t("settings.networkAccess")}
-          </h2>
-          <p class="max-w-[640px] text-pretty text-sm leading-[1.5] text-text-secondary">
-            {t("settings.networkAccessDesc")}
-          </p>
-        </div>
-        <span
-          class="shrink-0 rounded-full border border-border px-2 py-0.5 text-2xs font-medium {networkAccess
-            .data?.external_access
-            ? 'text-success'
-            : 'text-muted'}"
-        >
-          {networkAccess.data?.external_access
-            ? t("settings.networkAccessEnabled")
-            : t("settings.networkAccessDisabled")}
-        </span>
-      </div>
-
-      {#if networkAccess.isLoading}
-        <p class="text-2xs text-muted">
-          <LoaderCircle size={12} class="mr-1 inline animate-spin" />{t("common.loading")}
-        </p>
-      {:else if networkAccess.data}
-        {#if !networkAccess.data?.external_access}
-          <p class="mb-3 text-2xs leading-relaxed text-muted">
-            {t("settings.networkAccessDisabledHint")}
-          </p>
-        {:else}
-          <ul class="mb-3 grid gap-1">
-            {#each networkAccess.data.external_urls as url (url)}
-              <li class="flex items-center gap-2">
-                <code
-                  class="min-w-0 flex-1 select-text break-all rounded-sm border border-border bg-surface-subtle px-2 py-1 text-2xs"
-                  >{url}</code
-                >
-                <Button
-                  icon
-                  controlSize="sm"
-                  type="button"
-                  aria-label={copiedUrl === url ? t("settings.networkAccessCopied") : t("settings.networkAccessCopy")}
-                  title={copiedUrl === url ? t("settings.networkAccessCopied") : t("settings.networkAccessCopy")}
-                  onclick={() => void copyText(url)}
-                >
-                  {#if copiedUrl === url}<Check size={12} class="text-success" />{:else}<Copy size={12} />{/if}
-                </Button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-
-        {#if networkAccess.data.listen_error}<p role="alert" class="mb-3 text-2xs text-warning">
-            {t("settings.networkAccessListenError")}
-          </p>{/if}
-        {#if !networkAccess.data.can_manage}<p class="mb-3 text-2xs text-muted">
-            {t("settings.networkAccessLocalOnly")}
-          </p>{/if}
-        <form
-          class="grid max-w-[640px] gap-3"
-          onsubmit={(event) => {
-            event.preventDefault();
-            commitPassword();
-          }}
-        >
-          <label class="flex cursor-pointer items-center gap-3 text-sm font-medium">
-            <Switch
-              type="checkbox"
-              role="switch"
-              checked={accessEnabled}
-              onchange={(event) => toggleAccess(event.currentTarget.checked)}
-              disabled={!networkAccess.data.can_manage}
-            />
-            {t("settings.networkAccessToggle")}
-          </label>
-          <div class="text-sm text-text-secondary">
-            {t("settings.networkAccessPort")}：<code>{networkAccess.data.port}</code>
-            <p class="mt-1 text-2xs text-muted">{t("settings.networkAccessPortHint")}</p>
-          </div>
-          <Field
-            label={t("settings.networkAccessPassword")}
-            hint={t("settingsAutoSave.passwordHint")}
-          >
-            <div class="flex items-center gap-2" onfocusout={passwordFocusOut}>
-              <Input
-                type={accessPasswordVisible ? "text" : "password"}
-                bind:value={accessPassword}
-                oninput={() => { accessValidation = false; }}
-                onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitPassword(); } }}
-                autocomplete="new-password"
-                spellcheck={false}
-                maxlength={72}
-                placeholder={networkAccess.data.password_set
-                  ? t("settings.networkAccessPasswordKeep")
-                  : ""}
-                aria-label={t("settings.networkAccessPassword")}
-                disabled={!networkAccess.data.can_manage}
-                class="min-w-0 flex-1"
-              />
-              <Button
-                icon
-                controlSize="md"
-                type="button"
-                aria-label={accessPasswordVisible
-                  ? t("settings.networkAccessHide")
-                  : t("settings.networkAccessShow")}
-                title={accessPasswordVisible
-                  ? t("settings.networkAccessHide")
-                  : t("settings.networkAccessShow")}
-                onpointerdown={(event) => event.preventDefault()}
-                onclick={() => (accessPasswordVisible = !accessPasswordVisible)}
-                >{#if accessPasswordVisible}<EyeOff size={14} />{:else}<Eye
-                    size={14}
-                  />{/if}</Button
-              >
-              <Button
-                controlSize="md"
-                type="button"
-                disabled={!networkAccess.data.can_manage || !accessPassword || accessStatus === "saving"}
-                onpointerdown={(event) => event.preventDefault()}
-                onclick={commitPassword}
-              >{t("work.apply")}</Button>
-            </div>
-          </Field>
-          {#if accessValidation}<p role="alert" class="text-2xs text-warning">{t("settingsAutoSave.passwordInvalid")}</p>
-          {:else if accessEnabled && !networkAccess.data.password_set && accessStatus !== "saving"}<p role="status" class="text-2xs text-muted">{t("settingsAutoSave.passwordPending")}</p>{/if}
-          {#if accessNotice}<p class="text-2xs text-muted">{accessNotice}</p>{/if}
-          <p class="text-2xs leading-relaxed text-warning">{t("settings.networkAccessWarning")}</p>
-          <div class="flex flex-wrap items-center justify-end gap-3" aria-live="polite" data-access-autosave>
-            {#if accessStatus === "saving"}<span role="status" class="text-2xs text-muted">{t("settingsAutoSave.saving")}</span>
-            {:else if accessStatus === "saved" && !accessPassword}<span role="status" class="text-2xs text-success">{t("settingsAutoSave.saved")}</span>
-            {:else if accessStatus === "error"}<span role="status" class="text-2xs text-warning">{t("settingsAutoSave.failed")}</span>
-              {#if networkAccess.data.can_manage}<Button type="button" onclick={retryAccess}>{t("settingsAutoSave.retry")}</Button>{/if}
-            {:else if networkAccess.data.listen_error && networkAccess.data.can_manage}
-              <Button type="button" onclick={() => accessQueue.enqueue({ enabled: accessEnabled, password: "" })}>{t("settingsAutoSave.retry")}</Button>
-            {/if}
-          </div>
-        </form>
       {/if}
     </section>
   </div>

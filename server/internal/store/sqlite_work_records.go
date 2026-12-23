@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,6 +72,113 @@ func (s *SQLite) QueryWorkRecords(ctx context.Context, userID string, q domain.W
 		page.Items = append(page.Items, r)
 	}
 	return page, rows.Err()
+}
+
+// WorkRecordHeatmap aggregates daily work record counts in the client's timezone.
+func (s *SQLite) WorkRecordHeatmap(ctx context.Context, userID string, days int, tzOffsetMinutes int, projectID string, includeChanges bool) (domain.WorkHeatmap, error) {
+	return s.workRecordHeatmapAt(ctx, userID, days, tzOffsetMinutes, projectID, includeChanges, time.Now())
+}
+
+func (s *SQLite) workRecordHeatmapAt(ctx context.Context, userID string, days int, tzOffsetMinutes int, projectID string, includeChanges bool, now time.Time) (domain.WorkHeatmap, error) {
+	if days <= 0 {
+		days = 365
+	} else if days < 7 {
+		days = 7
+	} else if days > 366 {
+		days = 366
+	}
+	if tzOffsetMinutes < -840 {
+		tzOffsetMinutes = -840
+	} else if tzOffsetMinutes > 840 {
+		tzOffsetMinutes = 840
+	}
+
+	loc := time.FixedZone("client", -tzOffsetMinutes*60)
+	endLocal := now.In(loc)
+	endDate := endLocal.Format("2006-01-02")
+	endDayStart := time.Date(endLocal.Year(), endLocal.Month(), endLocal.Day(), 0, 0, 0, 0, loc)
+	startLocal := endDayStart.AddDate(0, 0, -(days - 1))
+	startDate := startLocal.Format("2006-01-02")
+
+	lowerBound := sqliteTimeValue(startLocal.UTC().Add(-24 * time.Hour))
+	query := `SELECT occurred_at FROM work_records WHERE user_id = ? AND occurred_at >= ?`
+	args := []any{userID, lowerBound}
+	if !includeChanges {
+		query += ` AND kind = 'operation'`
+	} else {
+		query += ` AND kind != 'navigation'`
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		query += ` AND project_id = ?`
+		args = append(args, projectID)
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return domain.WorkHeatmap{}, err
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return domain.WorkHeatmap{}, err
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			parsed, err = time.Parse(time.RFC3339, raw)
+			if err != nil {
+				continue
+			}
+		}
+		day := parsed.In(loc).Format("2006-01-02")
+		if day < startDate || day > endDate {
+			continue
+		}
+		counts[day]++
+	}
+	if err := rows.Err(); err != nil {
+		return domain.WorkHeatmap{}, err
+	}
+
+	dates := make([]string, 0, len(counts))
+	for day := range counts {
+		dates = append(dates, day)
+	}
+	sort.Strings(dates)
+
+	heatmapDays := make([]domain.WorkHeatmapDay, 0, len(dates))
+	total := 0
+	for _, day := range dates {
+		count := counts[day]
+		heatmapDays = append(heatmapDays, domain.WorkHeatmapDay{
+			Date:  day,
+			Count: count,
+		})
+		total += count
+	}
+
+	// Count consecutive active days ending today, or ending yesterday if today has no activity yet.
+	streak := 0
+	cursor := endDayStart
+	if counts[endDate] == 0 {
+		cursor = endDayStart.AddDate(0, 0, -1)
+	}
+	for counts[cursor.Format("2006-01-02")] > 0 {
+		streak++
+		cursor = cursor.AddDate(0, 0, -1)
+	}
+
+	return domain.WorkHeatmap{
+		Days:          heatmapDays,
+		Total:         total,
+		ActiveDays:    len(heatmapDays),
+		CurrentStreak: streak,
+		StartDate:     startDate,
+		EndDate:       endDate,
+	}, nil
 }
 
 func (s *SQLite) GetWorkRecord(ctx context.Context, userID, id string) (domain.WorkRecord, error) {
